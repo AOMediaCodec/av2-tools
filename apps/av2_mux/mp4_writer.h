@@ -37,13 +37,13 @@ public:
   Mp4Writer(const Mp4Writer&) = delete;
   Mp4Writer& operator=(const Mp4Writer&) = delete;
 
-  // Creates the track and its first out-of-band ('av2E') sample entry (desc_idx == 1).
+  // Creates the track and its first out-of-band ('av02') sample entry (desc_idx == 1).
   // track_width/track_height set the tkhd size; 0 falls back to width/height.
   bool add_video_track_outofband(uint32_t timescale, uint16_t width, uint16_t height,
                                  const OutOfBandAV2CodecConfigurationBox& av2c,
                                  uint32_t track_width = 0, uint32_t track_height = 0);
 
-  // Creates the track and its in-band ('av2e') sample entry (desc_idx == 1).
+  // Creates the track and its in-band ('avI2') sample entry (desc_idx == 1).
   bool add_video_track_inband(uint32_t timescale, uint16_t width, uint16_t height,
                               const InBandAV2CodecConfigurationBox& av2c,
                               uint32_t track_width = 0, uint32_t track_height = 0);
@@ -57,7 +57,7 @@ public:
   bool add_clli(const ClliInfo& info, uint32_t desc_idx = 1);
   bool add_mdcv(const MdcvInfo& info, uint32_t desc_idx = 1);
 
-  // Creates an additional out-of-band ('av2E') sample entry on the same track (CVS boundary
+  // Creates an additional out-of-band ('av02') sample entry on the same track (CVS boundary
   // with changed configOBUs). Returns the assigned desc_idx (>= 2), or 0 on failure.
   uint32_t add_sample_entry(const OutOfBandAV2CodecConfigurationBox& av2c, uint16_t width,
                             uint16_t height, const std::optional<ColrInfo>& colr);

@@ -28,8 +28,11 @@ constexpr uint32_t kBrandAv02 = MP4_FOUR_CHAR_CODE('a', 'v', '0', '2');
 constexpr uint32_t kBrandIso6 = MP4_FOUR_CHAR_CODE('i', 's', 'o', '6');
 constexpr uint32_t kAtomTypeAv2C = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'C');
 constexpr uint32_t kAtomTypeAv2c = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'c');
-constexpr uint32_t kSampleEntryTypeAv2E = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'E');
-constexpr uint32_t kSampleEntryTypeAv2e = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'e');
+// av2-isobmff sample entry 4CCs. Note the third character of the out-of-band code is an
+// ASCII zero (0x30) and of the in-band code an ASCII uppercase "I" (0x49), per the NOTE in
+// the AV2 Sample Entry section. These replaced 'av2E'/'av2e' in av2-isobmff PR #132.
+constexpr uint32_t kSampleEntryTypeAv02 = MP4_FOUR_CHAR_CODE('a', 'v', '0', '2');
+constexpr uint32_t kSampleEntryTypeAvI2 = MP4_FOUR_CHAR_CODE('a', 'v', 'I', '2');
 constexpr uint32_t kAtomTypeColr = MP4_FOUR_CHAR_CODE('c', 'o', 'l', 'r');
 constexpr uint32_t kColourTypeNclx = MP4_FOUR_CHAR_CODE('n', 'c', 'l', 'x');
 constexpr uint32_t kAtomTypePixi = MP4_FOUR_CHAR_CODE('p', 'i', 'x', 'i');
@@ -153,9 +156,9 @@ bool Mp4Writer::add_video_track_inband(uint32_t timescale, uint16_t width, uint1
   }
 
   err = ISONewGeneralSampleDescription(track_, entry, /*dataRefIdx=*/1,
-                                       kSampleEntryTypeAv2e, av2c_atom);
+                                       kSampleEntryTypeAvI2, av2c_atom);
   if (err != MP4NoErr) {
-    MUX_ERROR("ISONewGeneralSampleDescription('av2e') failed (err={})", err);
+    MUX_ERROR("ISONewGeneralSampleDescription('avI2') failed (err={})", err);
     MP4DisposeHandle(entry);
     return false;
   }
@@ -251,7 +254,7 @@ uint32_t Mp4Writer::add_sample_entry(const OutOfBandAV2CodecConfigurationBox& av
     return 0;
   }
 
-  err = ISONewGeneralSampleDescription(track_, entry, /*dataRefIdx=*/1, kSampleEntryTypeAv2E,
+  err = ISONewGeneralSampleDescription(track_, entry, /*dataRefIdx=*/1, kSampleEntryTypeAv02,
                                        av2c_atom);
   if (err != MP4NoErr) {
     MUX_ERROR("ISONewGeneralSampleDescription failed (err={})", err);

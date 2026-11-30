@@ -472,7 +472,7 @@ TEST(AV2ISOBMFFTest, MetadataConfigOBUAndSampleFiltering) {
   ASSERT_EQ(parser.temporal_units().size(), 1u);
   const auto& tu = parser.temporal_units()[0];
 
-  // Out-of-band ('av2E'): strip TD, CI, Padding, and all config OBUs
+  // Out-of-band ('av02'): strip TD, CI, Padding, and all config OBUs
   auto oob_sample_obus = tu.sample_obus(/*keep_td=*/false, /*strip_config_obus=*/true);
   ASSERT_EQ(oob_sample_obus.size(), 5u);
   EXPECT_EQ(oob_sample_obus[0]->type(), OBUType::METADATA);
@@ -485,7 +485,7 @@ TEST(AV2ISOBMFFTest, MetadataConfigOBUAndSampleFiltering) {
   EXPECT_EQ(oob_sample_obus[4]->type(), OBUType::METADATA_GROUP);
   EXPECT_EQ(oob_sample_obus[4]->header().get_xlayer_id(), GLOBAL_XLAYER_ID);
 
-  // In-band ('av2e'): strip TD, CI, Padding, but keep config OBUs in sample
+  // In-band ('avI2'): strip TD, CI, Padding, but keep config OBUs in sample
   auto inband_sample_obus = tu.sample_obus(/*keep_td=*/false, /*strip_config_obus=*/false);
   ASSERT_EQ(inband_sample_obus.size(), 8u);
   EXPECT_EQ(inband_sample_obus[0]->type(), OBUType::METADATA);
@@ -696,13 +696,13 @@ TEST(AV2ISOBMFFTest, PixiBoxAndCodecsStringDerivation) {
                                      parsed_pixi_trailing));
   EXPECT_EQ(parsed_pixi_trailing.channels.size(), 4u);
 
-  // Codecs string matches av2-isobmff #codecsparam example (with av2E 4CC)
+  // Codecs string matches av2-isobmff #codecsparam example (with av02 4CC)
   auto colr_opt = extract_colr_info(parser);
   ASSERT_TRUE(colr_opt.has_value());
   const auto* first_sh = dynamic_cast<const SequenceHeaderOBU*>(parser.obus()[1].get());
   ASSERT_NE(first_sh, nullptr);
-  std::string codecs = build_codecs_string("av2E", first_sh->sequence_header(), pixi, *colr_opt);
-  EXPECT_EQ(codecs, "av2E.0.04M.10.4.22.09.16.09.0");
+  std::string codecs = build_codecs_string("av02", first_sh->sequence_header(), pixi, *colr_opt);
+  EXPECT_EQ(codecs, "av02.0.04M.10.4.22.09.16.09.0");
 
   // Default suffix ".3.22.01.01.01.0" should be omitted
   PixiBox default_pixi;
@@ -710,14 +710,14 @@ TEST(AV2ISOBMFFTest, PixiBoxAndCodecsStringDerivation) {
   default_pixi.channels.pop_back();  // Remove alpha -> 3 channels
   ColrInfo default_colr{1, 1, 1, 0};
   std::string short_codecs =
-      build_codecs_string("av2E", first_sh->sequence_header(), default_pixi, default_colr);
-  EXPECT_EQ(short_codecs, "av2E.0.04M.10");
+      build_codecs_string("av02", first_sh->sequence_header(), default_pixi, default_colr);
+  EXPECT_EQ(short_codecs, "av02.0.04M.10");
 
   std::remove(fname.c_str());
 }
 
 // ============================================================================
-// 5. End-to-End Muxer & Demuxer Conformance Tests ('av2E' & 'av2e')
+// 5. End-to-End Muxer & Demuxer Conformance Tests ('av02' & 'avI2')
 // ============================================================================
 
 TEST(AV2ISOBMFFTest, OutOfBandMuxAndDemuxRoundTrip) {
@@ -752,11 +752,12 @@ TEST(AV2ISOBMFFTest, OutOfBandMuxAndDemuxRoundTrip) {
   Av2Muxer muxer(in_obu, strategy);
   ASSERT_TRUE(muxer.package(in_parser, out_mp4));
 
-  // Inspect produced MP4 file for mandatory boxes ('av02' brand, 'av2E', 'av2C', 'colr', 'pixi', 'pasp')
+  // Inspect produced MP4 file for mandatory boxes. The out-of-band sample entry 4CC is
+  // 'av02', the same as the brand, so contains_fourcc cannot tell the two apart; one
+  // check covers both.
   auto mp4_bytes = read_bytes_from_file(out_mp4);
   ASSERT_FALSE(mp4_bytes.empty());
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "av02"));
-  EXPECT_TRUE(contains_fourcc(mp4_bytes, "av2E"));
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "av2C"));
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "colr"));
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "pixi"));
@@ -823,7 +824,7 @@ TEST(AV2ISOBMFFTest, InBandMuxAndDemuxRoundTrip) {
   auto mp4_bytes = read_bytes_from_file(out_mp4);
   ASSERT_FALSE(mp4_bytes.empty());
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "av02"));
-  EXPECT_TRUE(contains_fourcc(mp4_bytes, "av2e"));
+  EXPECT_TRUE(contains_fourcc(mp4_bytes, "avI2"));
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "av2c"));
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "colr"));
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "pixi"));
@@ -930,7 +931,7 @@ TEST(AV2ISOBMFFTest, SyncSampleStssAndDefaultColrFallback) {
 }
 
 TEST(AV2ISOBMFFTest, MultiCVSOutOfBandRoundTrip) {
-  // Two CVS segments with different SequenceHeaderOBU dimensions -> multiple 'av2E' sample entries
+  // Two CVS segments with different SequenceHeaderOBU dimensions -> multiple 'av02' sample entries
   std::vector<uint8_t> stream;
   auto append = [&](const std::vector<uint8_t>& b) {
     stream.insert(stream.end(), b.begin(), b.end());
@@ -958,7 +959,7 @@ TEST(AV2ISOBMFFTest, MultiCVSOutOfBandRoundTrip) {
   ASSERT_TRUE(muxer.package(in_parser, out_mp4));
 
   auto mp4_bytes = read_bytes_from_file(out_mp4);
-  EXPECT_TRUE(contains_fourcc(mp4_bytes, "av2E"));
+  EXPECT_TRUE(contains_fourcc(mp4_bytes, "av02"));
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "av2C"));
 
   ASSERT_TRUE(Av2Demuxer().demux(out_mp4, out_obu));
@@ -1196,7 +1197,7 @@ void check_non_monotonic_stream(const TestStream& ts, const std::string& stem) {
     ASSERT_TRUE(muxer.package(in_parser, out_mp4));
 
     const auto mp4 = read_bytes_from_file(out_mp4);
-    EXPECT_TRUE(contains_fourcc(mp4, v.inband ? "av2e" : "av2E"));
+    EXPECT_TRUE(contains_fourcc(mp4, v.inband ? "avI2" : "av02"));
     const size_t fragments = find_all_fourcc(mp4, "moof").size();
     if (!v.fragmented) {
       EXPECT_EQ(fragments, 0u);

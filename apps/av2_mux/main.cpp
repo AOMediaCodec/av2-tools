@@ -66,7 +66,7 @@ int main(int argc, char** argv) {
     "SHALL NOT appear in samples; the sample boundary is the TU boundary.");
   app.add_flag(
     "--inband", opts.inband_config,
-    "Use InBandAV2SampleEntry ('av2e') with InBandAV2CodecConfigurationBox ('av2c') and keep "
+    "Use InBandAV2SampleEntry ('avI2') with InBandAV2CodecConfigurationBox ('av2c') and keep "
     "configuration OBUs in-band inside samples.");
   const std::string colr_help =
     "Force CICP color metadata (per ITU-T H.273 / ISO/IEC 23091-2) into the colr/nclx box. "
