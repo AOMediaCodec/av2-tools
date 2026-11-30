@@ -100,28 +100,28 @@ const std::map<MetadataType, std::string> METADATA_TYPE_NAMES = {
   {MetadataType::RESERVED, "METADATA_RESERVED"},
   {MetadataType::HDR_CLL, "METADATA_TYPE_HDR_CLL"},
   {MetadataType::HDR_MDCV, "METADATA_TYPE_HDR_MDCV"},
-  {MetadataType::SCALABILITY, "METADATA_TYPE_SCALABILITY"},
   {MetadataType::ITUT_T35, "METADATA_TYPE_ITUT_T35"},
   {MetadataType::TIMECODE, "METADATA_TYPE_TIMECODE"},
-  {MetadataType::HASH, "METADATA_HASH"},
+  {MetadataType::HASH, "METADATA_TYPE_DECODED_FRAME_HASH"},
   {MetadataType::BANDING_HINTS, "METADATA_BANDING_HINTS"},
   {MetadataType::ICC_PROFILE, "METADATA_ICC_PROFILE"},
   {MetadataType::SCAN_TYPE, "METADATA_SCAN_TYPE"},
   {MetadataType::TEMPORAL_POINT_INFO, "METADATA_TEMPORAL_POINT_INFO"},
+  {MetadataType::USER_DATA_UNREGISTERED, "METADATA_TYPE_USER_DATA_UNREGISTERED"},
   {MetadataType::UNKNOWN_METADATA, "UNKNOWN_METADATA"}};
 
 const std::map<uint32_t, MetadataType> VALUE_TO_METADATA_TYPE = {
   {0, MetadataType::RESERVED},
   {1, MetadataType::HDR_CLL},
   {2, MetadataType::HDR_MDCV},
-  {3, MetadataType::SCALABILITY},
-  {4, MetadataType::ITUT_T35},
-  {5, MetadataType::TIMECODE},
-  {6, MetadataType::HASH},
-  {7, MetadataType::BANDING_HINTS},
-  {8, MetadataType::ICC_PROFILE},
-  {9, MetadataType::SCAN_TYPE},
-  {10, MetadataType::TEMPORAL_POINT_INFO}};
+  {3, MetadataType::ITUT_T35},
+  {4, MetadataType::TIMECODE},
+  {5, MetadataType::HASH},
+  {6, MetadataType::BANDING_HINTS},
+  {7, MetadataType::ICC_PROFILE},
+  {8, MetadataType::SCAN_TYPE},
+  {9, MetadataType::TEMPORAL_POINT_INFO},
+  {10, MetadataType::USER_DATA_UNREGISTERED}};
 }  // namespace
 
 std::string to_string(OBUType type) {

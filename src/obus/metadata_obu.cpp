@@ -38,9 +38,22 @@ bool MetadataOBU::parse_payload(std::ifstream& ifs) {
       return true;
     }
 
+    // Spec 5.17.2: "metadataPayloadSize = obuPayloadSize - 2 - Leb128Bytes".
+    // metadata_is_suffix + muh_layer_idc + muh_cancel_flag + muh_persistence_idc occupy
+    // exactly one byte, so everything parse_simple_header consumed beyond that first byte is
+    // the metadata_type leb128(). The second subtracted byte is the OBU trailing_bits() byte.
+    uint32_t leb128_bytes = (static_cast<uint32_t>(br.bits_read()) - 8) / 8;
+    uint32_t metadata_payload_size = 0;
+    if (position_.payload_size >= 2 + leb128_bytes) {
+      metadata_payload_size = static_cast<uint32_t>(position_.payload_size) - 2 - leb128_bytes;
+    } else {
+      LIB_WARN("Metadata OBU payload size {} is too small for a {}-byte metadata_type leb128",
+               position_.payload_size, leb128_bytes);
+    }
+
     // Parse metadata unit payload if not cancelled
     if (!metadata_unit_.is_cancelled()) {
-      if (!metadata_unit_.parse_payload(br)) {
+      if (!metadata_unit_.parse_payload(br, metadata_payload_size)) {
         LIB_WARN("Failed to parse metadata unit payload");
       }
     }

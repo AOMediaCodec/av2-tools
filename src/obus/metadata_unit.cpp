@@ -117,18 +117,23 @@ bool MetadataUnit::parse_group_header(BitstreamReader& br, uint32_t obu_xlayer_i
   return true;
 }
 
-bool MetadataUnit::parse_payload(BitstreamReader& br) {
+bool MetadataUnit::parse_payload(BitstreamReader& br, uint32_t short_payload_size) {
   MetadataType type = get_metadata_type();
   LIB_DEBUG("  Parsing metadata_unit payload for type: {}", to_string(type));
 
-  // For metadata group units, we know the exact payload size
-  // Track position to ensure we consume the correct number of bytes
+  // metadataPayloadSize is signalled as muh_payload_size by metadata_group_obu(); for
+  // metadata_short_obu() it is not signalled and the caller derives it from obuPayloadSize
+  // (spec 5.17.2: "metadataPayloadSize = obuPayloadSize - 2 - Leb128Bytes").
+  metadata_payload_size_ = (muh_payload_size_ > 0) ? muh_payload_size_ : short_payload_size;
+
+  // Track position so the metadata_unit_remaining_bit padding can be consumed (spec 5.17.1)
   uint32_t start_bit_pos = 0;
-  bool has_payload_size = (muh_payload_size_ > 0);
+  bool has_payload_size = (metadata_payload_size_ > 0);
 
   if (has_payload_size) {
     start_bit_pos = static_cast<uint32_t>(br.bits_read());
-    LIB_DEBUG("    Payload size: {} bytes ({} bits)", muh_payload_size_, muh_payload_size_ * 8);
+    LIB_DEBUG("    Payload size: {} bytes ({} bits)", metadata_payload_size_,
+              metadata_payload_size_ * 8);
   }
 
   switch (type) {
@@ -161,10 +166,48 @@ bool MetadataUnit::parse_payload(BitstreamReader& br) {
                     white_point_chromaticity_y_);
       LIB_DEBUG("      luminance_max: {}", luminance_max_);
       LIB_DEBUG("      luminance_min: {}", luminance_min_);
-      break;
 
-    case MetadataType::SCALABILITY:
-      LIB_DEBUG("    TODO: Parse SCALABILITY metadata");
+      // Spec 6.16.6 valid ranges. Out-of-range is NOT a conformance failure: the spec says
+      // "Values outside this range indicate that the coordinate is unknown or unspecified"
+      // (likewise for the luminances), so warn only and keep the parsed values.
+      for (int i = 0; i < 3; i++) {
+        if (primary_chromaticity_x_[i] < 5 || primary_chromaticity_x_[i] > 37000) {
+          LIB_WARN("    primary_chromaticity_x[{}] = {} is outside the valid range 5..37000; "
+                   "treated as unknown or unspecified",
+                   i, primary_chromaticity_x_[i]);
+        }
+        if (primary_chromaticity_y_[i] < 5 || primary_chromaticity_y_[i] > 42000) {
+          LIB_WARN("    primary_chromaticity_y[{}] = {} is outside the valid range 5..42000; "
+                   "treated as unknown or unspecified",
+                   i, primary_chromaticity_y_[i]);
+        }
+      }
+      if (white_point_chromaticity_x_ < 5 || white_point_chromaticity_x_ > 37000) {
+        LIB_WARN("    white_point_chromaticity_x = {} is outside the valid range 5..37000; "
+                 "treated as unknown or unspecified",
+                 white_point_chromaticity_x_);
+      }
+      if (white_point_chromaticity_y_ < 5 || white_point_chromaticity_y_ > 42000) {
+        LIB_WARN("    white_point_chromaticity_y = {} is outside the valid range 5..42000; "
+                 "treated as unknown or unspecified",
+                 white_point_chromaticity_y_);
+      }
+      if (luminance_max_ < 50000 || luminance_max_ > 100000000) {
+        LIB_WARN("    luminance_max = {} is outside the valid range 50000..100000000; "
+                 "treated as unknown or unspecified",
+                 luminance_max_);
+      }
+      if (luminance_min_ < 1 || luminance_min_ > 50000) {
+        LIB_WARN("    luminance_min = {} is outside the valid range 1..50000; "
+                 "treated as unknown or unspecified",
+                 luminance_min_);
+      }
+      // Spec 6.16.6: "It is a requirement of bitstream conformance that when luminance_max is
+      // equal to 50000, luminance_min shall not be equal to 50000."
+      if (luminance_max_ == 50000 && luminance_min_ == 50000) {
+        LIB_WARN("    luminance_max and luminance_min are both 50000, which the spec forbids "
+                 "as a requirement of bitstream conformance");
+      }
       break;
 
     case MetadataType::ITUT_T35:
@@ -174,8 +217,8 @@ bool MetadataUnit::parse_payload(BitstreamReader& br) {
         LIB_DEBUG("      itu_t_t35_country_code: 0x{:02x}", itu_t_t35_country_code_);
 
         uint32_t payload_bytes_remaining = 0;
-        if (has_payload_size && muh_payload_size_ > 0) {
-          payload_bytes_remaining = muh_payload_size_ - 1;  // Minus country_code byte
+        if (has_payload_size) {
+          payload_bytes_remaining = metadata_payload_size_ - 1;  // Minus country_code byte
         }
 
         if (itu_t_t35_country_code_ == 0xFF) {
@@ -366,9 +409,9 @@ bool MetadataUnit::parse_payload(BitstreamReader& br) {
       {
         // ICC profile is just raw payload bytes
         // For group OBUs, we know the exact size
-        if (has_payload_size && muh_payload_size_ > 0) {
+        if (has_payload_size) {
           icc_profile_data_payload_bytes_.clear();
-          for (uint32_t i = 0; i < muh_payload_size_; i++) {
+          for (uint32_t i = 0; i < metadata_payload_size_; i++) {
             icc_profile_data_payload_bytes_.push_back(static_cast<uint8_t>(br.read_bits(8)));
           }
           LIB_DEBUG("      icc_profile_data: {} bytes", icc_profile_data_payload_bytes_.size());
@@ -449,16 +492,56 @@ bool MetadataUnit::parse_payload(BitstreamReader& br) {
       }
       break;
 
+    case MetadataType::USER_DATA_UNREGISTERED:
+      LIB_DEBUG("    Parsing USER_DATA_UNREGISTERED metadata");
+      {
+        // Spec 5.17.13: uuid_iso_iec_11578 f(128), then
+        //   "for( i = 16; i < metadataPayloadSize; i++ ) user_data_payload_byte f(8)"
+        for (int i = 0; i < 16; i++) {
+          uuid_iso_iec_11578_[i] = static_cast<uint8_t>(br.read_bits(8));
+        }
+        LIB_DEBUG(
+          "      uuid_iso_iec_11578: "
+          "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:"
+          "02x}{:02x}{:02x}",
+          uuid_iso_iec_11578_[0], uuid_iso_iec_11578_[1], uuid_iso_iec_11578_[2],
+          uuid_iso_iec_11578_[3], uuid_iso_iec_11578_[4], uuid_iso_iec_11578_[5],
+          uuid_iso_iec_11578_[6], uuid_iso_iec_11578_[7], uuid_iso_iec_11578_[8],
+          uuid_iso_iec_11578_[9], uuid_iso_iec_11578_[10], uuid_iso_iec_11578_[11],
+          uuid_iso_iec_11578_[12], uuid_iso_iec_11578_[13], uuid_iso_iec_11578_[14],
+          uuid_iso_iec_11578_[15]);
+
+        user_data_payload_bytes_.clear();
+        if (has_payload_size && metadata_payload_size_ > 16) {
+          for (uint32_t i = 16; i < metadata_payload_size_; i++) {
+            user_data_payload_bytes_.push_back(static_cast<uint8_t>(br.read_bits(8)));
+          }
+          LIB_DEBUG("      user_data_payload_byte: {} bytes", user_data_payload_bytes_.size());
+        } else if (!has_payload_size) {
+          // Without metadataPayloadSize we cannot know where the user data ends
+          LIB_DEBUG("      user_data_payload_byte: (size unknown, not parsed)");
+        }
+      }
+      break;
+
     default:
-      LIB_DEBUG("    Unknown or reserved metadata type");
+      // Spec 5.17.1 NOTE: "Decoders should ignore the metadata_unit() if they do not understand
+      // the metadata_type." Read nothing here; the metadata_unit_remaining_bit loop below then
+      // skips the whole metadataPayloadSize, which keeps the OBU byte-aligned for
+      // trailing_bits() so the OBU is still retained (and can still be copied by a mux tool).
+      LIB_WARN("    Unknown or reserved metadata_type {}; skipping its {} byte payload",
+               metadata_type_, metadata_payload_size_);
       break;
   }
 
-  // For metadata group units with known payload size, ensure we consume exactly the right amount
+  // Consume the metadata_unit_remaining_bit padding (spec 5.17.1):
+  //   "remainingMuPayloadBits = metadataPayloadSize * 8 - parsedPayloadBits
+  //    for ( j = 0; j < remainingMuPayloadBits; j++ ) metadata_unit_remaining_bit f(1)"
+  // This also skips the payload of an unrecognised metadata_type (see the default case above).
   if (has_payload_size) {
     uint32_t current_bit_pos = static_cast<uint32_t>(br.bits_read());
     uint32_t bits_consumed = current_bit_pos - start_bit_pos;
-    uint32_t expected_bits = muh_payload_size_ * 8;
+    uint32_t expected_bits = metadata_payload_size_ * 8;
 
     // Check for non-byte-aligned parsing
     if (bits_consumed % 8 != 0) {
@@ -486,7 +569,7 @@ bool MetadataUnit::parse_payload(BitstreamReader& br) {
       return false;
     }
 
-    LIB_DEBUG("    Successfully consumed {} bytes of payload", muh_payload_size_);
+    LIB_DEBUG("    Successfully consumed {} bytes of payload", metadata_payload_size_);
   }
 
   return true;
