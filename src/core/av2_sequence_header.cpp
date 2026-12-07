@@ -14,6 +14,7 @@
 
 #include <algorithm>
 
+#include <av2_obu/core/av2_math.h>
 #include <av2_obu/core/av2_sequence_header.h>
 #include <av2_obu/core/av2_tables.h>
 
@@ -133,18 +134,24 @@ json SequencePartitionConfig::to_json() const {
 static constexpr uint32_t Segmentation_Feature_Bits[SEG_LVL_MAX] = {9, 0, 0};
 static constexpr uint32_t Segmentation_Feature_Signed[SEG_LVL_MAX] = {1, 0, 0};
 
-// Parse seg_info(numSegments) — reads per-segment feature enable flags and values
-static void parse_seg_info(BitstreamReader& br, uint32_t numSegments) {
-  for (uint32_t i = 0; i < numSegments; i++) {
+static constexpr int32_t Segmentation_Feature_Max[SEG_LVL_MAX] = {
+    static_cast<int32_t>(MAXQ_12_BITS), 0, 0};
+
+void parse_seg_info(BitstreamReader& br, uint32_t num_segments, SegFeatures& out) {
+  for (uint32_t i = 0; i < num_segments; i++) {
     for (uint32_t j = 0; j < SEG_LVL_MAX; j++) {
-      uint32_t feature_enabled = br.read_bit();
-      if (feature_enabled && Segmentation_Feature_Bits[j] > 0) {
+      bool enabled = br.read_bit() != 0;
+      int32_t value = 0;
+      if (enabled) {
+        const int32_t limit = Segmentation_Feature_Max[j];
         if (Segmentation_Feature_Signed[j]) {
-          br.read_su(1 + Segmentation_Feature_Bits[j]);
+          value = Clip3(-limit, limit, br.read_su(1 + Segmentation_Feature_Bits[j]));
         } else {
-          br.read_bits(Segmentation_Feature_Bits[j]);
+          value = Clip3(0, limit, static_cast<int32_t>(br.read_bits(Segmentation_Feature_Bits[j])));
         }
       }
+      out.enabled[i][j] = enabled;
+      out.data[i][j] = value;
     }
   }
 }
@@ -160,7 +167,7 @@ bool SequenceSegmentConfig::parse(BitstreamReader& br) {
   seq_seg_info_present_flag = br.read_bit();
   if (seq_seg_info_present_flag) {
     seq_allow_seg_info_change = br.read_bit();
-    parse_seg_info(br, MaxSegments);
+    parse_seg_info(br, MaxSegments, seq_features);
   }
 
   LIB_DEBUG("  enable_ext_seg = {}, MaxSegments = {}", enable_ext_seg, MaxSegments);

@@ -59,8 +59,10 @@ target_sources(av2_obu
     src/core/av2_types.cpp
     src/core/temporal_unit.cpp
     src/core/frame_header_info.cpp
+    src/core/frame_header_layout.cpp
     src/core/tile_group_header.cpp
     src/core/tile_grid.cpp
+    src/core/ref_state.cpp
 
     # Specific OBU implementations
     src/obus/sequence_header_obu.cpp
