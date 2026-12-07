@@ -35,7 +35,7 @@ struct FrameHeaderLayout {
   TileInfo tile_info;
   int32_t order_hint = 0;  // OrderHint, the lifted display order hint
   uint32_t base_q_idx = 0;
-  bool has_tile_data = true;  // false for a BRU-inactive frame
+  bool has_tile_data = true;  // false for a BRU-inactive or TIP output frame
   RefSlotState slot;          // what the reference frame update process stores for this frame
   bool coded_lossless = false;
   size_t end_bit = 0;  // reader position after the last frame_header_info() field

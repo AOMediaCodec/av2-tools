@@ -19,6 +19,7 @@
 #include <av2_obu/core/bitstream_reader.h>
 #include <av2_obu/core/bitstream_writer.h>
 #include <av2_obu/core/frame_header_layout.h>
+#include <av2_obu/core/tile_group_layout.h>
 
 namespace av2_obu {
 namespace {
@@ -685,6 +686,200 @@ TEST(InterFrameHeaderLayout, RejectsFramesWithoutTileData) {
   EXPECT_FALSE(parse_frame_header_layout(br, OBUType::REGULAR_TIP, FrameHeaderContext{}, sh, refs,
                                          layout, &error));
   EXPECT_NE(error.find("TIP"), std::string::npos) << error;
+}
+
+// ---- tile groups ----
+
+void write_bytes(BitstreamWriter& w, size_t n, uint8_t value) {
+  for (size_t i = 0; i < n; ++i)
+    w.write_bits(value, 8);
+}
+
+// is_first_tile_group and a CLK frame header for a 128x64 frame: two 64x64 superblocks, split
+// into two tile columns with 2-byte tile sizes, then base_q_idx and the lossy tail.
+void write_two_tile_key_header(BitstreamWriter& w) {
+  w.write_bit(1);      // is_first_tile_group
+  w.write_bit(1);      // cur_mfh_id
+  w.write_bit(1);      // seq_header_id_in_frame_header
+  w.write_bit(1);      // immediate_output_frame
+  w.write_bit(0);      // frame_size_override_flag
+  w.write_bits(5, 7);  // order_hint
+  w.write_bit(0);      // allow_intrabc
+  w.write_bit(0);      // disable_cdf_update
+  w.write_bit(1);      // uniform_tile_spacing_flag
+  w.write_bit(1);      // increment_tile_cols_log2
+  w.write_bit(0);      // context_update_tile_id (one bit)
+  w.write_bits(1, 2);  // tile_size_bytes_minus_1
+  write_plain_quant(w, 100);
+  w.write_bits(0, 2);  // deblocking off
+  w.write_bit(1);      // tx_mode_select
+  w.write_bits(0, 2);  // reduced_tx_set
+}
+
+AV2SequenceHeader wide_sequence() {
+  AV2SequenceHeader sh = base_sequence();
+  sh.max_frame_width_minus_1 = 127;
+  return sh;
+}
+
+std::vector<uint8_t> finish(BitstreamWriter& w) {
+  w.byte_align();
+  return w.bytes();
+}
+
+TEST(TileGroupLayout, SingleTileFrameTakesTheRestOfTheObuAsTileData) {
+  TileGroupParser parser(base_sequence());
+  BitstreamWriter w;
+  w.write_bit(1);  // is_first_tile_group
+  write_clk_prefix(w);
+  write_plain_quant(w, 100);
+  w.write_bits(0, 2);
+  w.write_bit(1);
+  w.write_bits(0, 2);
+  w.byte_align();
+  const size_t header_bytes = w.bytes().size();
+  write_bytes(w, 10, 0xAA);
+  TileGroupLayout tg;
+  std::string error;
+  ASSERT_TRUE(parser.parse(finish(w), OBUType::CLK, FrameHeaderContext{}, tg, &error)) << error;
+  ASSERT_EQ(tg.tiles.size(), 1u);
+  EXPECT_EQ(tg.tiles[0].off, header_bytes);
+  EXPECT_EQ(tg.tiles[0].len, 10u);
+  EXPECT_TRUE(tg.frame_complete);
+  EXPECT_TRUE(parser.refs().slot(0).valid);  // the key frame refreshed the reference slots
+  EXPECT_EQ(parser.refs().slot(0).order_hint, 5);
+}
+
+TEST(TileGroupLayout, TileSizeFieldsSplitTheTilesOfOneGroup) {
+  TileGroupParser parser(wide_sequence());
+  BitstreamWriter w;
+  write_two_tile_key_header(w);
+  w.write_bit(0);  // tile_start_and_end_present_flag
+  w.byte_align();
+  const size_t header_bytes = w.bytes().size();
+  w.write_bits(4, 8);  // tile_size_minus_1 = 4, little endian over two bytes
+  w.write_bits(0, 8);
+  write_bytes(w, 5, 0x11);
+  write_bytes(w, 7, 0x22);
+  TileGroupLayout tg;
+  std::string error;
+  ASSERT_TRUE(parser.parse(finish(w), OBUType::CLK, FrameHeaderContext{}, tg, &error)) << error;
+  ASSERT_EQ(tg.tiles.size(), 2u);
+  EXPECT_EQ(tg.tiles[0].off, header_bytes + 2);
+  EXPECT_EQ(tg.tiles[0].len, 5u);
+  EXPECT_EQ(tg.tiles[1].off, header_bytes + 2 + 5);
+  EXPECT_EQ(tg.tiles[1].len, 7u);
+  EXPECT_TRUE(tg.frame_complete);
+}
+
+TEST(TileGroupLayout, ALaterTileGroupSkipsTheFrameHeaderCopy) {
+  TileGroupParser parser(wide_sequence());
+  BitstreamWriter first;
+  write_two_tile_key_header(first);
+  first.write_bit(1);  // tile_start_and_end_present_flag
+  first.write_bit(0);  // tg_start
+  first.write_bit(0);  // tg_end
+  first.byte_align();
+  const size_t first_header_bytes = first.bytes().size();
+  write_bytes(first, 6, 0x33);
+  TileGroupLayout tg;
+  std::string error;
+  ASSERT_TRUE(parser.parse(finish(first), OBUType::CLK, FrameHeaderContext{}, tg, &error)) << error;
+  EXPECT_FALSE(tg.frame_complete);
+  EXPECT_EQ(tg.tg_end, 0u);
+  ASSERT_EQ(tg.tiles.size(), 1u);
+  EXPECT_EQ(tg.tiles[0].off, first_header_bytes);
+  EXPECT_FALSE(parser.refs().slot(0).valid);  // the frame is not finished yet
+
+  const size_t copy_bits = parser.frame().end_bit - 1;  // NumFrameHeaderBits
+  BitstreamWriter second;
+  second.write_bit(0);  // is_first_tile_group
+  second.write_bit(1);  // frame_header_present_flag
+  for (size_t i = 0; i < copy_bits; ++i)
+    second.write_bit(i & 1);  // frame_header_copy(): the content is not interpreted
+  second.write_bit(1);        // tile_start_and_end_present_flag
+  second.write_bit(1);        // tg_start
+  second.write_bit(1);        // tg_end
+  second.byte_align();
+  const size_t second_header_bytes = second.bytes().size();
+  write_bytes(second, 4, 0x44);
+  ASSERT_TRUE(
+    parser.parse(finish(second), OBUType::REGULAR_TILE_GROUP, FrameHeaderContext{}, tg, &error))
+    << error;
+  EXPECT_TRUE(tg.frame_complete);
+  EXPECT_EQ(tg.tg_start, 1u);
+  ASSERT_EQ(tg.tiles.size(), 1u);
+  EXPECT_EQ(tg.tiles[0].off, second_header_bytes);
+  EXPECT_EQ(tg.tiles[0].len, 4u);
+  EXPECT_TRUE(parser.refs().slot(0).valid);
+}
+
+TEST(TileGroupLayout, BruInactiveFrameHasNoTilesAndStillUpdatesTheReferences) {
+  AV2SequenceHeader sh = inter_sequence();
+  sh.inter_config.enable_bru = 1;
+  TileGroupParser parser(sh);
+  // Seed the reference slots with a key frame so the inactive frame has something to point at.
+  BitstreamWriter key;
+  key.write_bit(1);
+  write_clk_prefix(key);
+  write_plain_quant(key, 100);
+  key.write_bits(0, 2);
+  key.write_bit(1);
+  key.write_bits(0, 2);
+  TileGroupLayout tg;
+  std::string error;
+  ASSERT_TRUE(parser.parse(finish(key), OBUType::CLK, FrameHeaderContext{}, tg, &error)) << error;
+
+  BitstreamWriter w;
+  w.write_bit(1);  // is_first_tile_group
+  w.write_bit(1);
+  w.write_bit(1);
+  w.write_bit(1);  // frame_is_inter
+  w.write_bit(1);  // immediate_output_frame
+  w.write_bit(0);  // frame_size_override_flag
+  w.write_bits(8, 7);
+  w.write_bit(0);
+  w.write_bit(0);
+  w.write_bits(0x02, 8);  // refresh_frame_flags
+  w.write_bit(1);         // frame_explicit_ref_frame_map
+  w.write_bits(1, 3);     // num_total_refs
+  w.write_bits(0, 3);     // ref_frame_idx[0]
+  w.write_bit(1);         // use_bru
+  w.write_bit(1);         // bru_inactive
+  ASSERT_TRUE(
+    parser.parse(finish(w), OBUType::REGULAR_TILE_GROUP, FrameHeaderContext{}, tg, &error))
+    << error;
+  EXPECT_FALSE(tg.has_tile_data);
+  EXPECT_TRUE(tg.tiles.empty());
+  EXPECT_TRUE(tg.frame_complete);
+  EXPECT_EQ(parser.refs().slot(1).order_hint, 8);
+}
+
+TEST(TileGroupLayout, RejectsBrokenTileGroups) {
+  TileGroupLayout tg;
+  std::string error;
+  {
+    TileGroupParser parser(wide_sequence());
+    BitstreamWriter w;  // not a first tile group, and no frame is open
+    w.write_bit(0);
+    w.write_bit(0);
+    w.write_bits(0, 14);
+    EXPECT_FALSE(
+      parser.parse(finish(w), OBUType::REGULAR_TILE_GROUP, FrameHeaderContext{}, tg, &error));
+    EXPECT_NE(error.find("first tile group"), std::string::npos) << error;
+  }
+  {
+    TileGroupParser parser(wide_sequence());
+    BitstreamWriter w;  // a tile size that runs past the end of the OBU
+    write_two_tile_key_header(w);
+    w.write_bit(0);
+    w.byte_align();
+    w.write_bits(200, 8);
+    w.write_bits(0, 8);
+    write_bytes(w, 5, 0x11);
+    EXPECT_FALSE(parser.parse(finish(w), OBUType::CLK, FrameHeaderContext{}, tg, &error));
+    EXPECT_NE(error.find("past the OBU"), std::string::npos) << error;
+  }
 }
 
 }  // namespace

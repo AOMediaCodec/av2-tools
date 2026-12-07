@@ -62,6 +62,7 @@ target_sources(av2_obu
     src/core/frame_header_layout.cpp
     src/core/tile_group_header.cpp
     src/core/tile_grid.cpp
+    src/core/tile_group_layout.cpp
     src/core/ref_state.cpp
 
     # Specific OBU implementations

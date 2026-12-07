@@ -186,6 +186,8 @@ struct Parser {
   PastFutureRefs past_future;
   bool force_integer_mv = false;
   bool frame_motion_modes[MOTION_MODES] = {};
+  bool tip_frame = false;   // the OBU is a TIP frame OBU
+  bool tip_output = false;  // TipFrameMode is TIP_FRAME_AS_OUTPUT
 
   void screen_content_and_intrabc() {
     const auto& scc = sh.scc_config;
@@ -612,7 +614,8 @@ struct Parser {
       br.read_bit();  // tmvp_sample_step_minus1
 
     if (ic.enable_tip && use_ref_frame_mvs && num_total_refs >= 2 && !bru_inactive) {
-      const uint32_t tip_frame_mode = br.read_bit();
+      tip_output = tip_frame && sh.inter_config.EnableTipOutput;
+      const uint32_t tip_frame_mode = tip_output ? TIP_FRAME_AS_OUTPUT : br.read_bit();
       const uint32_t refine = opfl_refine_type();
       if (tip_frame_mode != TIP_FRAME_DISABLED && ic.enable_tip_hole_fill)
         br.read_bit();  // allow_tip_hole_fill
@@ -621,6 +624,21 @@ struct Parser {
                                 (refine != REFINE_NONE || ic.enable_refinemv);
       if (tip_frame_mode != TIP_FRAME_DISABLED && !equal_weight)
         br.read_bits(3);  // tip_global_wtd_index
+      if (tip_output) {
+        if (!br.read_bit()) {  // tip_mv_zero
+          const uint32_t row = br.read_bits(4);
+          const uint32_t col = br.read_bits(4);
+          if (row)
+            br.read_bit();  // tip_mv_row_sign
+          if (col)
+            br.read_bit();  // tip_mv_col_sign
+        }
+        if (!br.read_bit())  // tip_sharp
+          br.read_bit();     // tip_regular
+        return false;
+      }
+    } else if (tip_frame) {
+      throw std::runtime_error("TIP frame without the TIP tools enabled");
     } else if (!bru_inactive) {
       opfl_refine_type();
     }
@@ -691,10 +709,13 @@ struct Parser {
     } else {
       has_tile_data = inter_header(ids);
     }
-    const bool bru_inactive = !has_tile_data;
+    const bool bru_inactive = !has_tile_data && !tip_output;
 
     uint32_t base_q_idx = 0;
-    if (bru_inactive) {
+    if (tip_output) {
+      base_q_idx = tip_output_header();
+      out.has_tile_data = false;
+    } else if (bru_inactive) {
       parse_film_grain_config(br, sh, info);
       base_q_idx = refs.slot(ref_idx[0]).base_q_idx;
       out.has_tile_data = false;
@@ -724,8 +745,26 @@ struct Parser {
     slot.num_total_refs = num_total_refs;
   }
 
-  // tile_info() through film_grain_config() of a frame that has tile data.
-  void body(uint32_t& out_base_q_idx) {
+  // The rest of a TIP output frame header; returns its base_q_idx.
+  uint32_t tip_output_header() {
+    uint32_t base_q_idx = 0;
+    if (sh.inter_config.enable_tip_explicit_qp) {
+      base_q_idx = quantization_params().base_q_idx;
+    } else {
+      if (past_future.closest_past == kNoRef || past_future.closest_future == kNoRef)
+        throw std::runtime_error("TIP frame needs a past and a future reference");
+      const uint32_t q0 = refs.slot(ref_idx[past_future.closest_past]).base_q_idx;
+      const uint32_t q1 = refs.slot(ref_idx[past_future.closest_future]).base_q_idx;
+      base_q_idx = (q0 + q1 + 1) >> 1;
+    }
+    const bool allow_df_sub_pu = sh.inter_config.enable_lf_sub_pu && br.read_bit() != 0;
+    if (allow_df_sub_pu && br.read_bit())  // apply_deblocking_filter_tip
+      read_tile_info();
+    parse_film_grain_config(br, sh, out.info);
+    return base_q_idx;
+  }
+
+  void read_tile_info() {
     FrameHeaderInfo& info = out.info;
     out.mi_cols = 2 * ((info.FrameWidth + 7) >> 3);
     out.mi_rows = 2 * ((info.FrameHeight + 7) >> 3);
@@ -749,6 +788,12 @@ struct Parser {
     if (!parse_tile_info(br, seq_tile, tc, out.tile_info)) {
       throw std::runtime_error("tile_info() describes a grid the spec does not allow");
     }
+  }
+
+  // tile_info() through film_grain_config() of a frame that has tile data.
+  void body(uint32_t& out_base_q_idx) {
+    FrameHeaderInfo& info = out.info;
+    read_tile_info();
 
     const Quant q = quantization_params();
     out_base_q_idx = q.base_q_idx;
@@ -833,13 +878,16 @@ bool parse_layout(BitstreamReader& br, OBUType obu_type, const FrameHeaderContex
       return fail("show_existing_frame has no tile data");
     if (intra_only && !out.info.FrameIsIntra)
       return fail("not an intra frame");
-    if (out.info.IsBridge || is_tip_frame(obu_type))
-      return fail("bridge and TIP frames have no tile data");
+    if (out.info.IsBridge)
+      return fail("bridge frames have no tile data");
+    if (is_tip_frame(obu_type) && !sh.inter_config.EnableTipOutput)
+      return fail("TIP frame OBU with TIP output disabled");
     if (out.info.FrameType == SWITCH_FRAME)
       return fail("switch frames are not supported");
     if (out.info.cur_mfh_id != 0)
       return fail("multi-frame header id above 0 is not supported");
     Parser p{br, sh, refs, out};
+    p.tip_frame = is_tip_frame(obu_type);
     p.run(ids);
     return true;
   } catch (const std::exception& e) {
