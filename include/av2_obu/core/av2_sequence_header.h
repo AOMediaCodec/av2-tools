@@ -18,6 +18,7 @@
 
 #include <av2_obu/core/av2_types.h>
 #include <av2_obu/core/bitstream_reader.h>
+#include <av2_obu/core/tile_grid.h>
 
 namespace av2_obu {
 
@@ -211,6 +212,7 @@ struct SequenceFilterConfig {
 struct SequenceTileConfig {
   uint32_t seq_tile_info_present_flag = 0;
   uint32_t allow_tile_info_change = 0;
+  TileGrid grid;  // SeqSbRowStarts etc.; valid iff seq_tile_info_present_flag
 
   bool parse(BitstreamReader& br, uint32_t frameWidth, uint32_t frameHeight,
              bool use_256x256_superblock, bool use_128x128_superblock, uint32_t seq_level_idx,
