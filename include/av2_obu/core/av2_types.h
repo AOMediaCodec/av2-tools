@@ -69,9 +69,6 @@ enum class OBUType : uint32_t {
 };
 
 // Metadata Types
-// metadata_type values, AV2 v1.0.0 Table 6.17. These differ from AV1: AV2 has no
-// METADATA_TYPE_SCALABILITY, so types 3..9 are each one lower than their AV1 counterparts,
-// and METADATA_TYPE_USER_DATA_UNREGISTERED (10) is new.
 enum class MetadataType : uint32_t {
   RESERVED = 0,
   HDR_CLL = 1,   // METADATA_TYPE_HDR_CLL
