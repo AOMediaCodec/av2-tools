@@ -516,6 +516,19 @@ bool Mp4Writer::finalize(const std::string& output_path) {
   if (!movie_) return false;
   if (!flush_chunk()) return false;
 
+  // The fragmented path brackets its samples with MP4Begin/EndMediaEdits in
+  // enable_fragmentation(). The non-fragmented path never did, so the media duration was left
+  // at 0 and both mdhd and mvhd reported a zero-length movie. Closing the media edit here makes
+  // libisomedia compute the duration from the accumulated sample durations. No edit list is
+  // produced: there is no offset or rate change to express, so composition still starts at 0.
+  if (!fragmented_ && media_) {
+    MP4Err edit_err = MP4EndMediaEdits(media_);
+    if (edit_err != MP4NoErr) {
+      MUX_ERROR("MP4EndMediaEdits failed (err={})", edit_err);
+      return false;
+    }
+  }
+
   MP4Err err = MP4WriteMovieToFile(movie_, output_path.c_str());
   if (err != MP4NoErr) {
     MUX_ERROR("MP4WriteMovieToFile failed (err={})", err);

@@ -18,6 +18,39 @@
 
 namespace av2_obu {
 
+bool parse_frame_rate(const std::string& spec, UserOptions* opts) {
+  if (!opts || spec.empty()) return false;
+
+  const auto slash = spec.find('/');
+  if (slash == std::string::npos) {
+    // Decimal form. frame_rate_num/den stay 0, so determine_strategy() keeps the
+    // timescale = fps * 1000 behaviour.
+    try {
+      const double v = std::stod(spec);
+      if (!(v > 0.0)) return false;
+      opts->frame_rate = v;
+      opts->frame_rate_num = 0;
+      opts->frame_rate_den = 0;
+      return true;
+    } catch (...) {
+      return false;
+    }
+  }
+
+  try {
+    const unsigned long num = std::stoul(spec.substr(0, slash));
+    const unsigned long den = std::stoul(spec.substr(slash + 1));
+    if (num == 0 || den == 0) return false;
+    if (num > 0xFFFFFFFFul || den > 0xFFFFFFFFul) return false;
+    opts->frame_rate_num = static_cast<uint32_t>(num);
+    opts->frame_rate_den = static_cast<uint32_t>(den);
+    opts->frame_rate = static_cast<double>(num) / static_cast<double>(den);
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
 std::optional<ColrInfo> parse_colr_override(const std::string& spec) {
   if (spec.empty()) return std::nullopt;
   if (auto profile = colr_profile_by_name(spec)) return profile;
@@ -61,9 +94,18 @@ MuxStrategy determine_strategy(const OBUParser::Statistics& stats,
   const bool ci_usable = ci.has_timing_info && ci.timing_info.time_scale > 0 &&
                          ci.timing_info.num_units_in_display_tick > 0;
   if (user_opts.frame_rate_explicit) {
-    s.frame_rate = user_opts.frame_rate;
-    s.timescale = static_cast<uint32_t>(user_opts.frame_rate * 1000);
-    s.default_sample_duration = 1000;
+    if (user_opts.frame_rate_den > 0) {
+      // Exact rational form "--fps N/D": store it directly so that e.g. 60000/1001 is
+      // represented without rounding (timescale 60000, sample duration 1001).
+      s.timescale = user_opts.frame_rate_num;
+      s.default_sample_duration = user_opts.frame_rate_den;
+      s.frame_rate = static_cast<double>(user_opts.frame_rate_num) /
+                     static_cast<double>(user_opts.frame_rate_den);
+    } else {
+      s.frame_rate = user_opts.frame_rate;
+      s.timescale = static_cast<uint32_t>(user_opts.frame_rate * 1000);
+      s.default_sample_duration = 1000;
+    }
     s.timing_source = MuxStrategy::TimingSource::kCli;
   } else if (ci_usable) {
     const auto& t = ci.timing_info;
