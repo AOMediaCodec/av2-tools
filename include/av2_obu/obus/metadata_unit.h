@@ -34,8 +34,10 @@ public:
   // Parse metadata group unit header
   bool parse_group_header(BitstreamReader& br, uint32_t obu_xlayer_id);
 
-  // Parse metadata_unit payload
-  bool parse_payload(BitstreamReader& br);
+  // Parse metadata_unit payload.
+  // short_payload_size is metadataPayloadSize of an OBU_METADATA_SHORT; 0 for
+  // OBU_METADATA_GROUP, which signals it in muh_payload_size.
+  bool parse_payload(BitstreamReader& br, uint32_t short_payload_size = 0);
 
   void dump() const;
   nlohmann::ordered_json to_json() const;
@@ -48,6 +50,24 @@ public:
   uint32_t get_layer_idc() const { return muh_layer_idc_; }
   uint32_t get_persistence_idc() const { return muh_persistence_idc_; }
   uint32_t get_priority() const { return muh_priority_; }
+
+  // HDR_CLL payload
+  uint16_t get_max_cll() const { return max_cll_; }
+  uint16_t get_max_fall() const { return max_fall_; }
+
+  // HDR_MDCV payload
+  uint16_t get_primary_chromaticity_x(int i) const { return primary_chromaticity_x_[i]; }
+  uint16_t get_primary_chromaticity_y(int i) const { return primary_chromaticity_y_[i]; }
+  uint16_t get_white_point_chromaticity_x() const { return white_point_chromaticity_x_; }
+  uint16_t get_white_point_chromaticity_y() const { return white_point_chromaticity_y_; }
+  uint32_t get_luminance_max() const { return luminance_max_; }
+  uint32_t get_luminance_min() const { return luminance_min_; }
+
+  // USER_DATA_UNREGISTERED payload
+  const std::array<uint8_t, 16>& get_user_data_uuid() const { return uuid_iso_iec_11578_; }
+  const std::vector<uint8_t>& get_user_data_payload_bytes() const {
+    return user_data_payload_bytes_;
+  }
 
 private:
   // Metadata unit header fields
@@ -62,6 +82,9 @@ private:
   uint32_t muh_xlayer_map_ = 0;  // 0 for simple
   std::vector<uint8_t> muh_mlayer_maps_;
   std::vector<uint8_t> muh_header_extension_bytes_;
+
+  // metadataPayloadSize used to bound the payload parse (group or short OBU)
+  uint32_t metadata_payload_size_ = 0;
 
   // Metadata payload fields
   // HDR_CLL (Content Light Level)
@@ -112,6 +135,11 @@ private:
   uint8_t mps_pic_struct_type_ = 0;
   uint8_t mps_source_scan_type_idc_ = 0;
   uint8_t mps_duplicate_flag_ = 0;
+
+  // USER_DATA_UNREGISTERED
+  bool user_data_uuid_present_ = false;  // false when the payload was too short for the UUID
+  std::array<uint8_t, 16> uuid_iso_iec_11578_ = {};
+  std::vector<uint8_t> user_data_payload_bytes_;
 
   // TEMPORAL_POINT_INFO
   uint8_t frame_presentation_time_length_minus_1_ = 0;

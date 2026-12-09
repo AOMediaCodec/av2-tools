@@ -12,11 +12,25 @@
 #include <spdlog/spdlog.h>
 #include <av2_obu/core/logging.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdio>
+#include <string>
 
 #include <av2_obu/obus/metadata_unit.h>
 
 namespace av2_obu {
+
+namespace {
+// 8-4-4-4-12 hex form of a UUID
+std::string uuid_to_string(const std::array<uint8_t, 16>& u) {
+  char buf[37];
+  snprintf(buf, sizeof(buf),
+           "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", u[0], u[1], u[2],
+           u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+  return buf;
+}
+}  // namespace
 
 bool MetadataUnit::parse_simple_header(BitstreamReader& br) {
   // Parse short metadata unit header
@@ -117,18 +131,21 @@ bool MetadataUnit::parse_group_header(BitstreamReader& br, uint32_t obu_xlayer_i
   return true;
 }
 
-bool MetadataUnit::parse_payload(BitstreamReader& br) {
+bool MetadataUnit::parse_payload(BitstreamReader& br, uint32_t short_payload_size) {
   MetadataType type = get_metadata_type();
   LIB_DEBUG("  Parsing metadata_unit payload for type: {}", to_string(type));
 
-  // For metadata group units, we know the exact payload size
-  // Track position to ensure we consume the correct number of bytes
+  // Group OBU: signalled as muh_payload_size. Short OBU: derived by the caller.
+  metadata_payload_size_ = (muh_payload_size_ > 0) ? muh_payload_size_ : short_payload_size;
+
+  // Track position to consume metadata_unit_remaining_bit later
   uint32_t start_bit_pos = 0;
-  bool has_payload_size = (muh_payload_size_ > 0);
+  bool has_payload_size = (metadata_payload_size_ > 0);
 
   if (has_payload_size) {
     start_bit_pos = static_cast<uint32_t>(br.bits_read());
-    LIB_DEBUG("    Payload size: {} bytes ({} bits)", muh_payload_size_, muh_payload_size_ * 8);
+    LIB_DEBUG("    Payload size: {} bytes ({} bits)", metadata_payload_size_,
+              metadata_payload_size_ * 8);
   }
 
   switch (type) {
@@ -161,10 +178,45 @@ bool MetadataUnit::parse_payload(BitstreamReader& br) {
                     white_point_chromaticity_y_);
       LIB_DEBUG("      luminance_max: {}", luminance_max_);
       LIB_DEBUG("      luminance_min: {}", luminance_min_);
-      break;
 
-    case MetadataType::SCALABILITY:
-      LIB_DEBUG("    TODO: Parse SCALABILITY metadata");
+      // Out-of-range values mean unknown or unspecified, not non-conformant: warn only.
+      for (int i = 0; i < 3; i++) {
+        if (primary_chromaticity_x_[i] < 5 || primary_chromaticity_x_[i] > 37000) {
+          LIB_WARN("    primary_chromaticity_x[{}] = {} is outside the valid range 5..37000; "
+                   "treated as unknown or unspecified",
+                   i, primary_chromaticity_x_[i]);
+        }
+        if (primary_chromaticity_y_[i] < 5 || primary_chromaticity_y_[i] > 42000) {
+          LIB_WARN("    primary_chromaticity_y[{}] = {} is outside the valid range 5..42000; "
+                   "treated as unknown or unspecified",
+                   i, primary_chromaticity_y_[i]);
+        }
+      }
+      if (white_point_chromaticity_x_ < 5 || white_point_chromaticity_x_ > 37000) {
+        LIB_WARN("    white_point_chromaticity_x = {} is outside the valid range 5..37000; "
+                 "treated as unknown or unspecified",
+                 white_point_chromaticity_x_);
+      }
+      if (white_point_chromaticity_y_ < 5 || white_point_chromaticity_y_ > 42000) {
+        LIB_WARN("    white_point_chromaticity_y = {} is outside the valid range 5..42000; "
+                 "treated as unknown or unspecified",
+                 white_point_chromaticity_y_);
+      }
+      if (luminance_max_ < 50000 || luminance_max_ > 100000000) {
+        LIB_WARN("    luminance_max = {} is outside the valid range 50000..100000000; "
+                 "treated as unknown or unspecified",
+                 luminance_max_);
+      }
+      if (luminance_min_ < 1 || luminance_min_ > 50000) {
+        LIB_WARN("    luminance_min = {} is outside the valid range 1..50000; "
+                 "treated as unknown or unspecified",
+                 luminance_min_);
+      }
+      // Conformance requires luminance_min != 50000 when luminance_max == 50000.
+      if (luminance_max_ == 50000 && luminance_min_ == 50000) {
+        LIB_WARN("    luminance_max and luminance_min are both 50000, which the spec forbids "
+                 "as a requirement of bitstream conformance");
+      }
       break;
 
     case MetadataType::ITUT_T35:
@@ -174,8 +226,8 @@ bool MetadataUnit::parse_payload(BitstreamReader& br) {
         LIB_DEBUG("      itu_t_t35_country_code: 0x{:02x}", itu_t_t35_country_code_);
 
         uint32_t payload_bytes_remaining = 0;
-        if (has_payload_size && muh_payload_size_ > 0) {
-          payload_bytes_remaining = muh_payload_size_ - 1;  // Minus country_code byte
+        if (has_payload_size) {
+          payload_bytes_remaining = metadata_payload_size_ - 1;  // Minus country_code byte
         }
 
         if (itu_t_t35_country_code_ == 0xFF) {
@@ -366,9 +418,9 @@ bool MetadataUnit::parse_payload(BitstreamReader& br) {
       {
         // ICC profile is just raw payload bytes
         // For group OBUs, we know the exact size
-        if (has_payload_size && muh_payload_size_ > 0) {
+        if (has_payload_size) {
           icc_profile_data_payload_bytes_.clear();
-          for (uint32_t i = 0; i < muh_payload_size_; i++) {
+          for (uint32_t i = 0; i < metadata_payload_size_; i++) {
             icc_profile_data_payload_bytes_.push_back(static_cast<uint8_t>(br.read_bits(8)));
           }
           LIB_DEBUG("      icc_profile_data: {} bytes", icc_profile_data_payload_bytes_.size());
@@ -449,16 +501,48 @@ bool MetadataUnit::parse_payload(BitstreamReader& br) {
       }
       break;
 
+    case MetadataType::USER_DATA_UNREGISTERED:
+      LIB_DEBUG("    Parsing USER_DATA_UNREGISTERED metadata");
+      {
+        uuid_iso_iec_11578_ = {};
+        user_data_payload_bytes_.clear();
+        user_data_uuid_present_ = false;
+        if (!has_payload_size) {
+          // Without metadataPayloadSize the end of the unit is unknown
+          LIB_DEBUG("      (payload size unknown, not parsed)");
+          break;
+        }
+        if (metadata_payload_size_ < 16) {
+          // The UUID does not fit; the payload is skipped below
+          LIB_WARN("    USER_DATA_UNREGISTERED payload is {} bytes, shorter than the 16-byte UUID",
+                   metadata_payload_size_);
+          break;
+        }
+        for (int i = 0; i < 16; i++) {
+          uuid_iso_iec_11578_[i] = static_cast<uint8_t>(br.read_bits(8));
+        }
+        user_data_uuid_present_ = true;
+        LIB_DEBUG("      uuid_iso_iec_11578: {}", uuid_to_string(uuid_iso_iec_11578_));
+
+        for (uint32_t i = 16; i < metadata_payload_size_; i++) {
+          user_data_payload_bytes_.push_back(static_cast<uint8_t>(br.read_bits(8)));
+        }
+        LIB_DEBUG("      user_data_payload_byte: {} bytes", user_data_payload_bytes_.size());
+      }
+      break;
+
     default:
-      LIB_DEBUG("    Unknown or reserved metadata type");
+      // Unknown or reserved types are ignored: the remaining-bits loop below skips the payload.
+      LIB_WARN("    Unknown or reserved metadata_type {}; skipping its {} byte payload",
+               metadata_type_, metadata_payload_size_);
       break;
   }
 
-  // For metadata group units with known payload size, ensure we consume exactly the right amount
+  // Consume metadata_unit_remaining_bit (this also skips the payload of an unknown type)
   if (has_payload_size) {
     uint32_t current_bit_pos = static_cast<uint32_t>(br.bits_read());
     uint32_t bits_consumed = current_bit_pos - start_bit_pos;
-    uint32_t expected_bits = muh_payload_size_ * 8;
+    uint32_t expected_bits = metadata_payload_size_ * 8;
 
     // Check for non-byte-aligned parsing
     if (bits_consumed % 8 != 0) {
@@ -486,7 +570,7 @@ bool MetadataUnit::parse_payload(BitstreamReader& br) {
       return false;
     }
 
-    LIB_DEBUG("    Successfully consumed {} bytes of payload", muh_payload_size_);
+    LIB_DEBUG("    Successfully consumed {} bytes of payload", metadata_payload_size_);
   }
 
   return true;
@@ -583,6 +667,11 @@ void MetadataUnit::dump() const {
       LIB_DEBUG("      frame_presentation_time_length_minus_1: {}",
                     int(frame_presentation_time_length_minus_1_));
       LIB_DEBUG("      frame_presentation_time: {}", frame_presentation_time_);
+    } else if (type == MetadataType::USER_DATA_UNREGISTERED) {
+      if (user_data_uuid_present_) {
+        LIB_DEBUG("      uuid_iso_iec_11578: {}", uuid_to_string(uuid_iso_iec_11578_));
+        LIB_DEBUG("      user_data_payload_byte: {} bytes", user_data_payload_bytes_.size());
+      }
     } else if (type == MetadataType::BANDING_HINTS) {
       LIB_DEBUG("      coding_banding_present_flag: {}", int(coding_banding_present_flag_));
       LIB_DEBUG("      source_banding_present_flag: {}", int(source_banding_present_flag_));
@@ -768,6 +857,23 @@ nlohmann::ordered_json MetadataUnit::to_json() const {
     } else if (type == MetadataType::TEMPORAL_POINT_INFO) {
       j["frame_presentation_time_length_minus_1"] = frame_presentation_time_length_minus_1_;
       j["frame_presentation_time"] = frame_presentation_time_;
+    } else if (type == MetadataType::USER_DATA_UNREGISTERED) {
+      if (user_data_uuid_present_) {
+        j["uuid_iso_iec_11578"] = uuid_to_string(uuid_iso_iec_11578_);
+        const size_t MAX_PREVIEW_BYTES = 64;
+        std::string hex_payload;
+        char buf[3];
+        size_t bytes_to_show = std::min(user_data_payload_bytes_.size(), MAX_PREVIEW_BYTES);
+        for (size_t i = 0; i < bytes_to_show; i++) {
+          snprintf(buf, sizeof(buf), "%02x", user_data_payload_bytes_[i]);
+          hex_payload += buf;
+        }
+        if (user_data_payload_bytes_.size() > MAX_PREVIEW_BYTES) {
+          hex_payload += "... (truncated)";
+        }
+        j["user_data_payload_bytes"] = hex_payload;
+        j["user_data_payload_size"] = user_data_payload_bytes_.size();
+      }
     } else if (type == MetadataType::BANDING_HINTS) {
       j["coding_banding_present_flag"] = coding_banding_present_flag_;
       j["source_banding_present_flag"] = source_banding_present_flag_;

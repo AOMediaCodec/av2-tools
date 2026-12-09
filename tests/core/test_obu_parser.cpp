@@ -20,6 +20,8 @@
 #include <av2_obu/core/bitstream_reader.h>
 #include <av2_obu/core/frame_header_info.h>
 #include <av2_obu/core/obu_parser.h>
+#include <av2_obu/obus/metadata_group_obu.h>
+#include <av2_obu/obus/metadata_obu.h>
 #include <av2_obu/obus/sequence_header_obu.h>
 
 using namespace av2_obu;
@@ -272,6 +274,106 @@ TEST_F(AV2OBUParserTest, SequenceHeaderLoopRestorationToolsAreInBounds) {
     EXPECT_EQ(fc.lr_tools_disable[1][RESTORE_WIENER_NONSEP],
               fc.lr_tools_disable[0][RESTORE_WIENER_NONSEP]);
   }
+  std::remove(fname);
+}
+
+// metadata_type numbering follows the AV2 spec (no METADATA_TYPE_SCALABILITY, unlike AV1).
+TEST(MetadataTypeTest, NumberingFollowsAV2Spec) {
+  struct {
+    uint32_t value;
+    MetadataType type;
+    const char* name;
+  } expected[] = {
+    {1, MetadataType::HDR_CLL, "METADATA_TYPE_HDR_CLL"},
+    {2, MetadataType::HDR_MDCV, "METADATA_TYPE_HDR_MDCV"},
+    {3, MetadataType::ITUT_T35, "METADATA_TYPE_ITUT_T35"},
+    {4, MetadataType::TIMECODE, "METADATA_TYPE_TIMECODE"},
+    {5, MetadataType::HASH, "METADATA_TYPE_DECODED_FRAME_HASH"},
+    {6, MetadataType::BANDING_HINTS, "METADATA_TYPE_BANDING_HINTS"},
+    {7, MetadataType::ICC_PROFILE, "METADATA_TYPE_ICC_PROFILE"},
+    {8, MetadataType::SCAN_TYPE, "METADATA_TYPE_SCAN_TYPE"},
+    {9, MetadataType::TEMPORAL_POINT_INFO, "METADATA_TYPE_TEMPORAL_POINT_INFO"},
+    {10, MetadataType::USER_DATA_UNREGISTERED, "METADATA_TYPE_USER_DATA_UNREGISTERED"},
+  };
+  for (const auto& e : expected) {
+    EXPECT_EQ(to_metadata_type(e.value), e.type) << e.value;
+    EXPECT_EQ(to_string(e.type), e.name) << e.value;
+    EXPECT_EQ(static_cast<uint32_t>(e.type), e.value) << e.name;
+  }
+  EXPECT_EQ(to_metadata_type(11), MetadataType::UNKNOWN_METADATA);
+}
+
+// metadata_temporal_point_info() is 15 bits for a 10-bit time. In a metadata short OBU the payload
+// size is derived from the OBU size, so the one remaining bit must be consumed before
+// trailing_bits().
+TEST_F(AV2OBUParserTest, ShortObuUnalignedTemporalPointInfo) {
+  const std::vector<uint8_t> data = {
+    0x06, 0x20,  // OBU_METADATA_SHORT, no extension
+    0x00,        // is_suffix 0, layer_idc 0, cancel 0, persistence 0
+    0x09,        // metadata_type 9: METADATA_TYPE_TEMPORAL_POINT_INFO
+    0x48, 0x0A,  // length_minus_1 = 9, frame_presentation_time = 5, 1 remaining bit
+    0x80,        // trailing bits
+  };
+  const char* fname = "test_short_tpi.obu";
+  createTestFile(fname, data);
+  ASSERT_TRUE(parser->parse_file(fname));
+  ASSERT_EQ(parser->obus().size(), 1u);
+  const auto j = parser->to_json();
+  const auto& u = j["obus"][0]["metadata_unit"];
+  EXPECT_EQ(u.at("metadata_type_name").get<std::string>(), "METADATA_TYPE_TEMPORAL_POINT_INFO");
+  EXPECT_EQ(u.at("frame_presentation_time_length_minus_1").get<int>(), 9);
+  EXPECT_EQ(u.at("frame_presentation_time").get<int>(), 5);
+  std::remove(fname);
+}
+
+TEST_F(AV2OBUParserTest, UserDataUnregisteredInGroupObu) {
+  std::vector<uint8_t> data = {
+    0x1B, 0x24,                    // OBU_METADATA_GROUP, no extension
+    0x00, 0x00,                    // suffix 0, necessity 0, app id 0; 1 unit
+    0x0A, 0x06, 0x12, 0x20, 0x00,  // type 10, hdr size 3, payload 18, LAYER_GLOBAL
+  };
+  for (uint8_t i = 0; i < 16; i++) {
+    data.push_back(i);  // uuid_iso_iec_11578 = 00010203-0405-0607-0809-0a0b0c0d0e0f
+  }
+  data.push_back(0xAA);  // user_data_payload_byte
+  data.push_back(0xBB);
+  data.push_back(0x80);  // trailing bits
+  const char* fname = "test_user_data_group.obu";
+  createTestFile(fname, data);
+  ASSERT_TRUE(parser->parse_file(fname));
+  ASSERT_EQ(parser->obus().size(), 1u);
+  const auto* g = dynamic_cast<const MetadataGroupOBU*>(parser->obus()[0].get());
+  ASSERT_NE(g, nullptr);
+  const auto& u = g->get_units().at(0);
+  EXPECT_EQ(u.get_metadata_type(), MetadataType::USER_DATA_UNREGISTERED);
+  EXPECT_EQ(u.get_user_data_uuid()[0], 0x00);
+  EXPECT_EQ(u.get_user_data_uuid()[15], 0x0F);
+  ASSERT_EQ(u.get_user_data_payload_bytes().size(), 2u);
+  EXPECT_EQ(u.get_user_data_payload_bytes()[1], 0xBB);
+  const auto j = parser->to_json();
+  const auto& ju = j["obus"][0]["units"][0];
+  EXPECT_EQ(ju.at("uuid_iso_iec_11578").get<std::string>(), "00010203-0405-0607-0809-0a0b0c0d0e0f");
+  EXPECT_EQ(ju.at("user_data_payload_bytes").get<std::string>(), "aabb");
+  EXPECT_EQ(ju.at("user_data_payload_size").get<int>(), 2);
+  std::remove(fname);
+}
+
+// A payload shorter than the 128-bit UUID must not be read past its end.
+TEST_F(AV2OBUParserTest, UserDataUnregisteredShorterThanUuidIsSkipped) {
+  const std::vector<uint8_t> data = {
+    0x06, 0x20,        // OBU_METADATA_SHORT, no extension
+    0x00, 0x0A,        // layer_idc 0, cancel 0, persistence 0; metadata_type 10
+    0xAA, 0xBB, 0x80,  // 2 payload bytes (< 16), trailing bits
+  };
+  const char* fname = "test_user_data_short_payload.obu";
+  createTestFile(fname, data);
+  ASSERT_TRUE(parser->parse_file(fname));
+  ASSERT_EQ(parser->obus().size(), 1u);
+  const auto* m = dynamic_cast<const MetadataOBU*>(parser->obus()[0].get());
+  ASSERT_NE(m, nullptr);
+  EXPECT_TRUE(m->get_metadata_unit().get_user_data_payload_bytes().empty());
+  const auto j = parser->to_json();
+  EXPECT_FALSE(j["obus"][0]["metadata_unit"].contains("uuid_iso_iec_11578"));
   std::remove(fname);
 }
 

@@ -38,9 +38,20 @@ bool MetadataOBU::parse_payload(std::ifstream& ifs) {
       return true;
     }
 
+    // metadataPayloadSize = obuPayloadSize - 2 - Leb128Bytes: one byte holds the flags, one is
+    // trailing_bits(); the rest of what the header parse consumed is the metadata_type leb128().
+    uint32_t leb128_bytes = (static_cast<uint32_t>(br.bits_read()) - 8) / 8;
+    uint32_t metadata_payload_size = 0;
+    if (position_.payload_size >= 2 + leb128_bytes) {
+      metadata_payload_size = static_cast<uint32_t>(position_.payload_size) - 2 - leb128_bytes;
+    } else {
+      LIB_WARN("Metadata OBU payload size {} is too small for a {}-byte metadata_type leb128",
+               position_.payload_size, leb128_bytes);
+    }
+
     // Parse metadata unit payload if not cancelled
     if (!metadata_unit_.is_cancelled()) {
-      if (!metadata_unit_.parse_payload(br)) {
+      if (!metadata_unit_.parse_payload(br, metadata_payload_size)) {
         LIB_WARN("Failed to parse metadata unit payload");
       }
     }
