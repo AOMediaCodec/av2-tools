@@ -50,6 +50,9 @@ public:
 
 private:
   bool setup_video_track(const OBUParser& parser);
+  // Attaches 'clli' / 'mdcv' to a sample entry when the stream carries HDR_CLL / HDR_MDCV
+  // metadata. Absent metadata is not an error; the boxes are simply omitted.
+  bool attach_hdr_static_metadata(const OBUParser& parser, uint32_t desc_idx);
   bool check_doh_lifter_supported(const OBUParser& parser);
   bool write_tu(const TemporalUnit& tu, uint32_t tu_index, int32_t composition_offset);
   bool assemble_sample_bytes(const TemporalUnit& tu, std::vector<uint8_t>& out);

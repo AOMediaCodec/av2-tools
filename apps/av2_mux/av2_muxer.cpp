@@ -208,6 +208,7 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
     if (!writer_.add_colr_nclx(colr, 1)) return false;
     if (!writer_.add_pixi(pixi, 1)) return false;
     if (has_pasp && !writer_.add_pasp(pasp_h, pasp_v, 1)) return false;
+    if (!attach_hdr_static_metadata(parser, 1)) return false;
     last_colr_ = colr;
     return true;
   }
@@ -417,6 +418,7 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
 
     if (!writer_.add_pixi(pixi, new_desc_idx)) return false;
     if (has_pasp && !writer_.add_pasp(pasp_h, pasp_v, new_desc_idx)) return false;
+    if (!attach_hdr_static_metadata(parser, new_desc_idx)) return false;
 
     MUX_DEBUG("configOBUs (desc_idx={}): {} OBU(s)", new_desc_idx, config_count);
     MUX_DEBUG("colr/nclx ({}): cp={} tc={} mc={} full_range={}",
@@ -441,6 +443,23 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
     check_cmaf_invariants(sample_entries_);
   }
 
+  return true;
+}
+
+bool Av2Muxer::attach_hdr_static_metadata(const OBUParser& parser, uint32_t desc_idx) {
+  if (auto clli = extract_clli_info(parser)) {
+    if (!writer_.add_clli(*clli, desc_idx)) return false;
+    MUX_DEBUG("clli: max_cll={} max_fall={}", clli->max_content_light_level,
+              clli->max_pic_average_light_level);
+  } else {
+    MUX_DEBUG("No HDR_CLL metadata found; omitting clli box");
+  }
+  if (auto mdcv = extract_mdcv_info(parser)) {
+    if (!writer_.add_mdcv(*mdcv, desc_idx)) return false;
+    MUX_DEBUG("mdcv: luminance {}..{}", mdcv->luminance_min, mdcv->luminance_max);
+  } else {
+    MUX_DEBUG("No HDR_MDCV metadata found; omitting mdcv box");
+  }
   return true;
 }
 

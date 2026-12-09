@@ -45,9 +45,9 @@ public:
   // Color info (per operating point)
   struct ColorInfo {
     uint32_t color_description_idc = 0;
-    uint32_t color_primaries = 0;
-    uint32_t transfer_characteristics = 0;
-    uint32_t matrix_coefficients = 0;
+    uint32_t color_primaries = CP_UNSPECIFIED;
+    uint32_t transfer_characteristics = TC_UNSPECIFIED;
+    uint32_t matrix_coefficients = MC_UNSPECIFIED;
     uint32_t full_range_flag = 0;
   };
 

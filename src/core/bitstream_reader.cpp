@@ -143,6 +143,8 @@ uint32_t BitstreamReader::read_leb128() {
   }
   uint32_t value = 0;
   uint32_t byte_count = 0;
+  // Accumulate in 64 bits: shifting a uint32_t by i*7 is undefined behaviour once i >= 5.
+  uint64_t acc = 0;
 
   for (uint32_t i = 0; i < 8; ++i) {  // Max 8 bytes for uint32_t
     if (!has_bits(8)) {
@@ -151,15 +153,28 @@ uint32_t BitstreamReader::read_leb128() {
     }
 
     uint8_t byte = static_cast<uint8_t>(read_bits(8));
-    value |= (static_cast<uint32_t>(byte & 0x7F) << (i * 7));
+    acc |= (static_cast<uint64_t>(byte & 0x7F) << (i * 7));
     ++byte_count;
+
+    // Spec 4.11.6 conformance: the returned value shall be <= (1 << 32) - 1, and the
+    // MSB of leb128_byte shall be 0 when i is equal to 7.
+    if (acc > 0xFFFFFFFFull) {
+      LIB_ERROR("leb128 value exceeds (1 << 32) - 1 after {} byte(s)", byte_count);
+      return 0;
+    }
 
     if (!(byte & 0x80)) {
       // MSB not set, this is the last byte
       break;
     }
+
+    if (i == 7) {
+      LIB_ERROR("leb128 continuation bit set at i == 7 (descriptor exceeds 8 bytes)");
+      return 0;
+    }
   }
 
+  value = static_cast<uint32_t>(acc);
   LIB_DEBUG("read_leb128() = {} ({} bytes)", value, byte_count);
   leb128_bytes_ = byte_count;
   return value;

@@ -53,6 +53,9 @@ public:
   bool add_colr_nclx(const ColrInfo& info, uint32_t desc_idx = 1);
   bool add_pixi(const PixiBox& pixi, uint32_t desc_idx = 1);
   bool add_pasp(uint32_t h_spacing, uint32_t v_spacing, uint32_t desc_idx = 1);
+  // HDR static metadata, carried from METADATA_TYPE_HDR_CLL / METADATA_TYPE_HDR_MDCV.
+  bool add_clli(const ClliInfo& info, uint32_t desc_idx = 1);
+  bool add_mdcv(const MdcvInfo& info, uint32_t desc_idx = 1);
 
   // Creates an additional out-of-band ('av2E') sample entry on the same track (CVS boundary
   // with changed configOBUs). Returns the assigned desc_idx (>= 2), or 0 on failure.

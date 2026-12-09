@@ -34,6 +34,8 @@ constexpr uint32_t kAtomTypeColr = MP4_FOUR_CHAR_CODE('c', 'o', 'l', 'r');
 constexpr uint32_t kColourTypeNclx = MP4_FOUR_CHAR_CODE('n', 'c', 'l', 'x');
 constexpr uint32_t kAtomTypePixi = MP4_FOUR_CHAR_CODE('p', 'i', 'x', 'i');
 constexpr uint32_t kAtomTypePasp = MP4_FOUR_CHAR_CODE('p', 'a', 's', 'p');
+constexpr uint32_t kAtomTypeClli = MP4_FOUR_CHAR_CODE('c', 'l', 'l', 'i');
+constexpr uint32_t kAtomTypeMdcv = MP4_FOUR_CHAR_CODE('m', 'd', 'c', 'v');
 
 // Allocate an MP4Handle and copy bytes into it.
 MP4Handle make_handle(const void* data, size_t size) {
@@ -344,6 +346,100 @@ bool Mp4Writer::add_pasp(uint32_t h_spacing, uint32_t v_spacing, uint32_t desc_i
   }
 
   MUX_DEBUG("Attached pasp ({}:{}, desc_idx={})", h_spacing, v_spacing, desc_idx);
+  return true;
+}
+
+bool Mp4Writer::add_clli(const ClliInfo& info, uint32_t desc_idx) {
+  auto it = sample_entries_.find(desc_idx);
+  if (it == sample_entries_.end() || !it->second) return false;
+
+  // ContentLightLevelBox as specified in ISO/IEC 14496-12 (the av2-isobmff draft only
+  // references 'clli' as an ISOBMFF VisualSampleEntry box and does not restate its layout).
+  // AV2 spec 6.16.6 cites cross-container portability as the reason the AV2 values are already
+  // in ST 2086 integer units, so the integers are copied verbatim.
+  uint8_t payload[4];
+  payload[0] = static_cast<uint8_t>((info.max_content_light_level >> 8) & 0xFF);
+  payload[1] = static_cast<uint8_t>(info.max_content_light_level & 0xFF);
+  payload[2] = static_cast<uint8_t>((info.max_pic_average_light_level >> 8) & 0xFF);
+  payload[3] = static_cast<uint8_t>(info.max_pic_average_light_level & 0xFF);
+
+  MP4Handle h = make_handle(payload, sizeof(payload));
+  if (!h) {
+    MUX_ERROR("MP4NewHandle(clli payload) failed");
+    return false;
+  }
+
+  MP4GenericAtom atom = nullptr;
+  MP4Err err = MP4NewForeignAtom(&atom, kAtomTypeClli, h);
+  if (err != MP4NoErr || !atom) {
+    MUX_ERROR("MP4NewForeignAtom('clli') failed (err={})", err);
+    MP4DisposeHandle(h);
+    return false;
+  }
+
+  err = ISOAddAtomToSampleDescription(it->second, atom);
+  if (err != MP4NoErr) {
+    MUX_ERROR("ISOAddAtomToSampleDescription('clli') failed (err={})", err);
+    return false;
+  }
+
+  MUX_DEBUG("Attached clli (desc_idx={}, max_cll={} max_fall={})", desc_idx,
+            info.max_content_light_level, info.max_pic_average_light_level);
+  return true;
+}
+
+bool Mp4Writer::add_mdcv(const MdcvInfo& info, uint32_t desc_idx) {
+  auto it = sample_entries_.find(desc_idx);
+  if (it == sample_entries_.end() || !it->second) return false;
+
+  // MasteringDisplayColourVolumeBox as specified in ISO/IEC 14496-12 (the av2-isobmff draft
+  // only references 'mdcv' as an ISOBMFF VisualSampleEntry box and does not restate its
+  // layout). Its field order matches AV2 spec 5.17.6 exactly - the three primaries with x and
+  // y interleaved per index, then the white point, then max and min luminance - so every
+  // integer is copied verbatim with no unit conversion.
+  uint8_t payload[24];
+  size_t k = 0;
+  auto put16 = [&](uint16_t v) {
+    payload[k++] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    payload[k++] = static_cast<uint8_t>(v & 0xFF);
+  };
+  auto put32 = [&](uint32_t v) {
+    payload[k++] = static_cast<uint8_t>((v >> 24) & 0xFF);
+    payload[k++] = static_cast<uint8_t>((v >> 16) & 0xFF);
+    payload[k++] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    payload[k++] = static_cast<uint8_t>(v & 0xFF);
+  };
+  for (int i = 0; i < 3; i++) {
+    put16(info.primary_chromaticity_x[i]);
+    put16(info.primary_chromaticity_y[i]);
+  }
+  put16(info.white_point_chromaticity_x);
+  put16(info.white_point_chromaticity_y);
+  put32(info.luminance_max);
+  put32(info.luminance_min);
+
+  MP4Handle h = make_handle(payload, sizeof(payload));
+  if (!h) {
+    MUX_ERROR("MP4NewHandle(mdcv payload) failed");
+    return false;
+  }
+
+  MP4GenericAtom atom = nullptr;
+  MP4Err err = MP4NewForeignAtom(&atom, kAtomTypeMdcv, h);
+  if (err != MP4NoErr || !atom) {
+    MUX_ERROR("MP4NewForeignAtom('mdcv') failed (err={})", err);
+    MP4DisposeHandle(h);
+    return false;
+  }
+
+  err = ISOAddAtomToSampleDescription(it->second, atom);
+  if (err != MP4NoErr) {
+    MUX_ERROR("ISOAddAtomToSampleDescription('mdcv') failed (err={})", err);
+    return false;
+  }
+
+  MUX_DEBUG("Attached mdcv (desc_idx={}, luminance {}..{})", desc_idx, info.luminance_min,
+            info.luminance_max);
   return true;
 }
 
