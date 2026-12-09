@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>  // std::remove
 #include <fstream>
+#include <stdexcept>
 #include <vector>
 
 #include <av2_obu/core/av2_types.h>
@@ -273,6 +274,20 @@ TEST_F(AV2OBUParserTest, SequenceHeaderLoopRestorationToolsAreInBounds) {
               fc.lr_tools_disable[0][RESTORE_WIENER_NONSEP]);
   }
   std::remove(fname);
+}
+
+// leb128: values must fit in 32 bits and fit in 8 bytes; violations throw like an underflow does
+TEST(BitstreamReaderTest, Leb128LimitsAndConformance) {
+  auto read = [](std::vector<uint8_t> bytes) { return BitstreamReader(bytes).read_leb128(); };
+  EXPECT_EQ(read({0x05}), 5u);
+  EXPECT_EQ(read({0xE5, 0x8E, 0x26}), 624485u);
+  EXPECT_EQ(read({0xFF, 0xFF, 0xFF, 0xFF, 0x0F}), 0xFFFFFFFFu);
+  EXPECT_EQ(read({0x80, 0x80, 0x80, 0x80, 0x00}), 0u);  // non-minimal encoding is still valid
+  EXPECT_THROW(read({0x80, 0x80, 0x80, 0x80, 0x10}), std::runtime_error);  // 1 << 32
+  EXPECT_THROW(read({0xFF, 0xFF, 0xFF, 0xFF, 0x1F}), std::runtime_error);
+  // 8th byte with the continuation bit set
+  EXPECT_THROW(read({0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80}), std::runtime_error);
+  EXPECT_THROW(read({0x80, 0x80}), std::runtime_error);  // truncated
 }
 
 int main(int argc, char** argv) {

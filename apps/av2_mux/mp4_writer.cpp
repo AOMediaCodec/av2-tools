@@ -28,9 +28,8 @@ constexpr uint32_t kBrandAv02 = MP4_FOUR_CHAR_CODE('a', 'v', '0', '2');
 constexpr uint32_t kBrandIso6 = MP4_FOUR_CHAR_CODE('i', 's', 'o', '6');
 constexpr uint32_t kAtomTypeAv2C = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'C');
 constexpr uint32_t kAtomTypeAv2c = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'c');
-// av2-isobmff sample entry 4CCs. Note the third character of the out-of-band code is an
-// ASCII zero (0x30) and of the in-band code an ASCII uppercase "I" (0x49), per the NOTE in
-// the AV2 Sample Entry section. These replaced 'av2E'/'av2e' in av2-isobmff PR #132.
+// av2-isobmff sample entry 4CCs: the third character is ASCII zero for out-of-band and
+// uppercase "I" for in-band.
 constexpr uint32_t kSampleEntryTypeAv02 = MP4_FOUR_CHAR_CODE('a', 'v', '0', '2');
 constexpr uint32_t kSampleEntryTypeAvI2 = MP4_FOUR_CHAR_CODE('a', 'v', 'I', '2');
 constexpr uint32_t kAtomTypeColr = MP4_FOUR_CHAR_CODE('c', 'o', 'l', 'r');
@@ -356,10 +355,7 @@ bool Mp4Writer::add_clli(const ClliInfo& info, uint32_t desc_idx) {
   auto it = sample_entries_.find(desc_idx);
   if (it == sample_entries_.end() || !it->second) return false;
 
-  // ContentLightLevelBox as specified in ISO/IEC 14496-12 (the av2-isobmff draft only
-  // references 'clli' as an ISOBMFF VisualSampleEntry box and does not restate its layout).
-  // AV2 spec 6.16.6 cites cross-container portability as the reason the AV2 values are already
-  // in ST 2086 integer units, so the integers are copied verbatim.
+  // ContentLightLevelBox (ISO/IEC 14496-12); the AV2 values use the same units.
   uint8_t payload[4];
   payload[0] = static_cast<uint8_t>((info.max_content_light_level >> 8) & 0xFF);
   payload[1] = static_cast<uint8_t>(info.max_content_light_level & 0xFF);
@@ -395,11 +391,8 @@ bool Mp4Writer::add_mdcv(const MdcvInfo& info, uint32_t desc_idx) {
   auto it = sample_entries_.find(desc_idx);
   if (it == sample_entries_.end() || !it->second) return false;
 
-  // MasteringDisplayColourVolumeBox as specified in ISO/IEC 14496-12 (the av2-isobmff draft
-  // only references 'mdcv' as an ISOBMFF VisualSampleEntry box and does not restate its
-  // layout). Its field order matches AV2 spec 5.17.6 exactly - the three primaries with x and
-  // y interleaved per index, then the white point, then max and min luminance - so every
-  // integer is copied verbatim with no unit conversion.
+  // MasteringDisplayColourVolumeBox (ISO/IEC 14496-12), same field order and units as the AV2
+  // payload. Copied verbatim: the order of the primaries is not normative, so it is not changed.
   uint8_t payload[24];
   size_t k = 0;
   auto put16 = [&](uint16_t v) {
@@ -615,11 +608,8 @@ bool Mp4Writer::finalize(const std::string& output_path) {
   if (!movie_) return false;
   if (!flush_chunk()) return false;
 
-  // The fragmented path brackets its samples with MP4Begin/EndMediaEdits in
-  // enable_fragmentation(). The non-fragmented path never did, so the media duration was left
-  // at 0 and both mdhd and mvhd reported a zero-length movie. Closing the media edit here makes
-  // libisomedia compute the duration from the accumulated sample durations. No edit list is
-  // produced: there is no offset or rate change to express, so composition still starts at 0.
+  // Closing the media edit makes libisomedia compute the media duration. The fragmented path
+  // already does this in enable_fragmentation().
   if (!fragmented_ && media_) {
     MP4Err edit_err = MP4EndMediaEdits(media_);
     if (edit_err != MP4NoErr) {

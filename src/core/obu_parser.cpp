@@ -294,7 +294,7 @@ OBUParser::Statistics OBUParser::get_statistics() const {
 uint32_t OBUParser::read_annex_b_size(std::ifstream& ifs, uint32_t& value) {
   value = 0;
   uint32_t byte_count = 0;
-  // Accumulate in 64 bits: shifting a uint32_t by i*7 is undefined behaviour once i >= 5.
+  // 64-bit accumulator: shifting a uint32_t by i * 7 is undefined once i >= 5
   uint64_t acc = 0;
 
   for (uint32_t i = 0; i < 8; ++i) {
@@ -306,8 +306,7 @@ uint32_t OBUParser::read_annex_b_size(std::ifstream& ifs, uint32_t& value) {
     acc |= (static_cast<uint64_t>(byte & 0x7F) << (i * 7));
     ++byte_count;
 
-    // Spec 4.11.6 conformance: the returned value shall be <= (1 << 32) - 1, and the
-    // MSB of leb128_byte shall be 0 when i is equal to 7.
+    // Conformance: the value shall fit in 32 bits and the MSB of the 8th byte shall be 0.
     if (acc > 0xFFFFFFFFull) {
       LIB_ERROR("leb128 value exceeds (1 << 32) - 1 after {} byte(s)", byte_count);
       return 0;
@@ -330,13 +329,13 @@ uint32_t OBUParser::read_annex_b_size(std::ifstream& ifs, uint32_t& value) {
 void OBUParser::build_temporal_units() {
   temporal_units_.clear();
 
-  // Spec 7.3.7: a temporal unit shall begin with exactly one OBU_TEMPORAL_DELIMITER.
-  // Without this warning, a TD-stripped stream silently collapses into a single temporal
-  // unit, which a muxer then writes as one enormous sample.
+  // A temporal unit shall begin with exactly one OBU_TEMPORAL_DELIMITER. Without one, the whole
+  // stream collapses into a single temporal unit (and a muxer writes it as one huge sample).
   if (!obus_.empty() && obus_.front()->type() != OBUType::TEMPORAL_DELIMITER) {
     LIB_WARN("Stream does not begin with an OBU_TEMPORAL_DELIMITER (first OBU is {}); it appears "
              "to be missing temporal delimiters, so all OBUs will collapse into a single "
-             "temporal unit", to_string(obus_.front()->type()));
+             "temporal unit",
+             to_string(obus_.front()->type()));
   }
 
   TemporalUnit current_tu;

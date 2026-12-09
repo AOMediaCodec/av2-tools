@@ -418,6 +418,16 @@ bool contains_fourcc(const std::vector<uint8_t>& buf, const char fourcc[4]) {
   return std::search(buf.begin(), buf.end(), std::begin(needle), std::end(needle)) != buf.end();
 }
 
+// 4CC of the first sample entry in 'stsd', or "" if there is none. Unlike contains_fourcc this
+// cannot be satisfied by the file type brand (the out-of-band entry 'av02' equals the brand).
+std::string first_sample_entry_type(const std::vector<uint8_t>& buf) {
+  const uint8_t needle[4] = {'s', 't', 's', 'd'};
+  const auto it = std::search(buf.begin(), buf.end(), std::begin(needle), std::end(needle));
+  // 'stsd' + version/flags(4) + entry_count(4) + entry size(4) + entry type(4)
+  if (it == buf.end() || static_cast<size_t>(buf.end() - it) < 20) return "";
+  return std::string(it + 16, it + 20);
+}
+
 // ============================================================================
 // 1. OBU Classification & TemporalUnit Filtering Tests
 // ============================================================================
@@ -758,6 +768,7 @@ TEST(AV2ISOBMFFTest, OutOfBandMuxAndDemuxRoundTrip) {
   auto mp4_bytes = read_bytes_from_file(out_mp4);
   ASSERT_FALSE(mp4_bytes.empty());
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "av02"));
+  EXPECT_EQ(first_sample_entry_type(mp4_bytes), "av02");
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "av2C"));
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "colr"));
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "pixi"));
@@ -824,7 +835,7 @@ TEST(AV2ISOBMFFTest, InBandMuxAndDemuxRoundTrip) {
   auto mp4_bytes = read_bytes_from_file(out_mp4);
   ASSERT_FALSE(mp4_bytes.empty());
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "av02"));
-  EXPECT_TRUE(contains_fourcc(mp4_bytes, "avI2"));
+  EXPECT_EQ(first_sample_entry_type(mp4_bytes), "avI2");
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "av2c"));
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "colr"));
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "pixi"));
@@ -1197,7 +1208,7 @@ void check_non_monotonic_stream(const TestStream& ts, const std::string& stem) {
     ASSERT_TRUE(muxer.package(in_parser, out_mp4));
 
     const auto mp4 = read_bytes_from_file(out_mp4);
-    EXPECT_TRUE(contains_fourcc(mp4, v.inband ? "avI2" : "av02"));
+    EXPECT_EQ(first_sample_entry_type(mp4), v.inband ? "avI2" : "av02");
     const size_t fragments = find_all_fourcc(mp4, "moof").size();
     if (!v.fragmented) {
       EXPECT_EQ(fragments, 0u);
@@ -1255,6 +1266,137 @@ TEST(AV2ISOBMFFTest, NonMonotonicHierarchicalStructureWithNonOutputFrames) {
 TEST(AV2ISOBMFFTest, NonMonotonicHierarchicalStructureTwoExtendedLayers) {
   ASSERT_NO_FATAL_FAILURE(check_non_monotonic_stream(
       make_non_monotonic_stream(kPyramidDecodeOrder, 2, 2, false), "nonmono_pyramid_2xlayers"));
+}
+
+// ---------------------------------------------------------------------------
+// HDR static metadata boxes, media duration and --fps parsing
+// ---------------------------------------------------------------------------
+
+// OBU_METADATA_SHORT carrying one non-cancelled metadata unit (LAYER_UNSPECIFIED,
+// GLOBAL_PERSISTENCE), payload byte-aligned.
+std::vector<uint8_t> make_metadata_short_unit_obu(uint8_t metadata_type,
+                                                  const std::vector<uint8_t>& unit_payload) {
+  std::vector<uint8_t> payload = {0x00, metadata_type};
+  payload.insert(payload.end(), unit_payload.begin(), unit_payload.end());
+  payload.push_back(0x80);  // trailing bits
+  return wrap_annexb_obu(OBUType::METADATA, payload);
+}
+
+std::vector<uint8_t> be16_bytes(std::initializer_list<uint32_t> vals) {
+  std::vector<uint8_t> out;
+  for (uint32_t v : vals) {
+    out.push_back(static_cast<uint8_t>(v >> 8));
+    out.push_back(static_cast<uint8_t>(v));
+  }
+  return out;
+}
+
+// Two-TU stream (key frame with CI, then an inter frame), optionally with HDR metadata in TU 0
+std::vector<uint8_t> make_two_tu_stream(const std::vector<std::vector<uint8_t>>& extra_obus) {
+  std::vector<uint8_t> stream;
+  auto append = [&](const std::vector<uint8_t>& b) {
+    stream.insert(stream.end(), b.begin(), b.end());
+  };
+  append(make_td_obu());
+  append(make_seq_header_obu(0, 0, 1, 0, CHROMA_FORMAT_420, 1, 176, 144));
+  append(make_ci_obu(0, 1, 1, 1, false));
+  for (const auto& o : extra_obus) append(o);
+  append(make_clk_obu(0, 0));
+  append(make_td_obu());
+  append(make_inter_tile_group_obu(0, 1));
+  return stream;
+}
+
+std::vector<uint8_t> mux_stream_to_mp4(const std::vector<uint8_t>& stream, const std::string& stem,
+                                       const UserOptions& user_opts, MuxStrategy* strategy_out) {
+  const std::string in_obu = stem + ".obu";
+  const std::string out_mp4 = stem + ".mp4";
+  write_bytes_to_file(in_obu, stream);
+  OBUParser parser;
+  EXPECT_TRUE(parser.parse_file(in_obu));
+  MuxStrategy strategy = determine_strategy(parser.get_statistics(), user_opts);
+  Av2Muxer muxer(in_obu, strategy);
+  EXPECT_TRUE(muxer.package(parser, out_mp4));
+  if (strategy_out) *strategy_out = strategy;
+  auto mp4 = read_bytes_from_file(out_mp4);
+  std::remove(in_obu.c_str());
+  std::remove(out_mp4.c_str());
+  return mp4;
+}
+
+// Payload of the first box with the given type (4CC position + 4, up to len bytes)
+std::vector<uint8_t> box_payload(const std::vector<uint8_t>& mp4, const char* fourcc, size_t len) {
+  const auto pos = find_all_fourcc(mp4, fourcc);
+  if (pos.empty() || pos[0] + 4 + len > mp4.size()) return {};
+  return std::vector<uint8_t>(mp4.begin() + pos[0] + 4, mp4.begin() + pos[0] + 4 + len);
+}
+
+TEST(AV2ISOBMFFTest, ClliAndMdcvBoxesCopyHdrMetadataVerbatim) {
+  const auto cll = be16_bytes({1000, 400});
+  auto mdcv = be16_bytes({8500, 39850, 6550, 2300, 35400, 14600, 15635, 16450});
+  const std::vector<uint8_t> lum = {0x00, 0x98, 0x96, 0x80, 0x00, 0x00, 0x00, 0x01};  // 1e7, 1
+  mdcv.insert(mdcv.end(), lum.begin(), lum.end());
+  ASSERT_EQ(mdcv.size(), 24u);
+
+  UserOptions opts;
+  opts.frame_rate = 30.0;
+  const auto stream = make_two_tu_stream(
+    {make_metadata_short_unit_obu(1, cll), make_metadata_short_unit_obu(2, mdcv)});
+  const auto mp4 = mux_stream_to_mp4(stream, "test_hdr_boxes", opts, nullptr);
+  ASSERT_FALSE(mp4.empty());
+  EXPECT_EQ(box_payload(mp4, "clli", cll.size()), cll);
+  EXPECT_EQ(box_payload(mp4, "mdcv", mdcv.size()), mdcv);
+}
+
+TEST(AV2ISOBMFFTest, NoClliOrMdcvBoxWithoutHdrMetadata) {
+  UserOptions opts;
+  opts.frame_rate = 30.0;
+  const auto mp4 = mux_stream_to_mp4(make_two_tu_stream({}), "test_no_hdr_boxes", opts, nullptr);
+  ASSERT_FALSE(mp4.empty());
+  EXPECT_FALSE(contains_fourcc(mp4, "clli"));
+  EXPECT_FALSE(contains_fourcc(mp4, "mdcv"));
+}
+
+// Without MP4EndMediaEdits the non-fragmented path wrote mdhd duration 0
+TEST(AV2ISOBMFFTest, MediaDurationIsNonZeroAndExactForRationalFrameRate) {
+  UserOptions opts;
+  ASSERT_TRUE(parse_frame_rate("30000/1001", &opts));
+  opts.frame_rate_explicit = true;
+  MuxStrategy strategy;
+  const auto mp4 =
+    mux_stream_to_mp4(make_two_tu_stream({}), "test_rational_duration", opts, &strategy);
+  ASSERT_FALSE(mp4.empty());
+  EXPECT_EQ(strategy.timescale, 30000u);
+  EXPECT_EQ(strategy.default_sample_duration, 1001u);
+
+  const auto pos = find_all_fourcc(mp4, "mdhd");
+  ASSERT_EQ(pos.size(), 1u);
+  const size_t p = pos[0] + 4;
+  ASSERT_EQ(mp4[p], 0);  // version 0: creation, modification, timescale, duration as 32 bits
+  EXPECT_EQ(be32(mp4, p + 12), 30000u);
+  EXPECT_EQ(be32(mp4, p + 16), 2u * 1001u);  // two samples
+}
+
+TEST(AV2ISOBMFFTest, ParseFrameRate) {
+  UserOptions o;
+  ASSERT_TRUE(parse_frame_rate("29.97", &o));
+  EXPECT_DOUBLE_EQ(o.frame_rate, 29.97);
+  EXPECT_EQ(o.frame_rate_den, 0u);
+  ASSERT_TRUE(parse_frame_rate("60000/1001", &o));
+  EXPECT_EQ(o.frame_rate_num, 60000u);
+  EXPECT_EQ(o.frame_rate_den, 1001u);
+  EXPECT_NEAR(o.frame_rate, 59.94, 0.01);
+  // A later decimal spec clears the rational form
+  ASSERT_TRUE(parse_frame_rate("25", &o));
+  EXPECT_EQ(o.frame_rate_num, 0u);
+  EXPECT_EQ(o.frame_rate_den, 0u);
+
+  for (const char* bad : {"", "0", "-1", "abc", "nan", "inf", " 30", "+30", "29.97fps", "1e12",
+                          "30000/0", "0/1001", "30000/", "/1001", "30000/1001abc", "30/-1",
+                          "30/1/1", "4294967296/1", "30000 / 1001"}) {
+    UserOptions u;
+    EXPECT_FALSE(parse_frame_rate(bad, &u)) << "'" << bad << "'";
+  }
 }
 
 }  // namespace
