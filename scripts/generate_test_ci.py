@@ -92,6 +92,14 @@ def content_interpretation(
             bw.write_uvlc(num_ticks_per_picture_minus_1)
 
     bits_before = bw.bit_count()
+    # obu_trailing_bits(): Content Interpretation is an extensible OBU, so the
+    # payload must end with a trailing_one_bit followed by zero padding. Without
+    # it av2-tools' parser rejects the OBU outright:
+    #   "trailing_bits: expected leading 1 bit, got 0"
+    #   "CONTENT_INTERPRETATION: invalid trailing bits"
+    # byte_alignment()/to_bytes() only zero-pad, so the 1 bit must be explicit.
+    # cf. scripts/generate_test_metadata.py:274,312 which append 0x80 for this.
+    bw.write_f(1, 1)
     bw.byte_alignment()
 
     return bw.to_bytes(), bits_before
