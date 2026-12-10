@@ -12,6 +12,7 @@
 #include <spdlog/spdlog.h>
 #include <av2_obu/core/logging.h>
 
+#include <algorithm>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
@@ -329,12 +330,17 @@ uint32_t OBUParser::read_annex_b_size(std::ifstream& ifs, uint32_t& value) {
 void OBUParser::build_temporal_units() {
   temporal_units_.clear();
 
-  // A temporal unit shall begin with exactly one OBU_TEMPORAL_DELIMITER. Without one, the whole
-  // stream collapses into a single temporal unit (and a muxer writes it as one huge sample).
-  if (!obus_.empty() && obus_.front()->type() != OBUType::TEMPORAL_DELIMITER) {
-    LIB_WARN("Stream does not begin with an OBU_TEMPORAL_DELIMITER (first OBU is {}); it appears "
-             "to be missing temporal delimiters, so all OBUs will collapse into a single "
-             "temporal unit",
+  // A temporal unit shall begin with exactly one OBU_TEMPORAL_DELIMITER. Warn only when the
+  // stream has none at all, which is the case that collapses everything into a single temporal
+  // unit (and makes a muxer write it as one huge sample). A stream that merely starts
+  // mid-unit — cut from a longer one, or opened at an arbitrary point — still has delimiters
+  // further in and splits correctly, so it is not worth a warning.
+  const bool has_any_td = std::any_of(obus_.begin(), obus_.end(), [](const auto& o) {
+    return o->type() == OBUType::TEMPORAL_DELIMITER;
+  });
+  if (!obus_.empty() && !has_any_td) {
+    LIB_WARN("Stream contains no OBU_TEMPORAL_DELIMITER (first OBU is {}); every OBU will "
+             "collapse into a single temporal unit",
              to_string(obus_.front()->type()));
   }
 

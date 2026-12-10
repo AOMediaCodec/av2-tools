@@ -37,8 +37,8 @@ PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
 #   apps/av2_mux/main.cpp:76     (--keep-td non-conformance)
 #   apps/av2_muxer.cpp:204       (mid-track config change)
 # ---------------------------------------------------------------------------
-LOG_MISSING_TD = "Stream does not begin with an OBU_TEMPORAL_DELIMITER"
-LOG_MISSING_TD_2 = "it appears to be missing temporal delimiters"
+LOG_MISSING_TD = "Stream contains no OBU_TEMPORAL_DELIMITER"
+LOG_MISSING_TD_2 = "collapse into a single temporal unit"
 LOG_LEB128_RANGE = "leb128 value exceeds (1 << 32) - 1 after"
 LOG_LEB128_LONG = "leb128 continuation bit set at i == 7"
 # Upstream warns on --keep-td with "av2-isobmff recommends against this"; the earlier
