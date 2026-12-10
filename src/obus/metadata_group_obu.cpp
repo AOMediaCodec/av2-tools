@@ -41,9 +41,8 @@ bool MetadataGroupOBU::parse_payload(std::ifstream& ifs) {
 
     LIB_DEBUG("  metadata_unit_cnt: {}", metadata_unit_cnt_);
 
-    // Spec 6.17: "It is a requirement of bitstream conformance that the value of
-    // metadata_unit_cnt_minus_1 is less than 16383." A malformed leb128 would otherwise send
-    // the loop below through billions of unit parses.
+    // Conformance requires metadata_unit_cnt_minus_1 < 16383; a malformed leb128 would otherwise
+    // send the loop below through billions of unit parses.
     if (metadata_unit_cnt_minus_1 >= 16383) {
       LIB_WARN("metadata_unit_cnt_minus_1 ({}) is not less than 16383; bitstream is "
                "non-conformant, not parsing the metadata units",
@@ -63,9 +62,7 @@ bool MetadataGroupOBU::parse_payload(std::ifstream& ifs) {
         return true;
       }
 
-      // Spec 6.16.11: "It is a requirement of bitstream conformance that metadata_type equal to
-      // METADATA_TYPE_TEMPORAL_POINT_INFO shall only appear in an OBU with obu_type equal to
-      // OBU_METADATA_SHORT."
+      // Conformance requires METADATA_TYPE_TEMPORAL_POINT_INFO only in OBU_METADATA_SHORT.
       if (unit.get_metadata_type() == MetadataType::TEMPORAL_POINT_INFO) {
         LIB_WARN("metadata unit {} has METADATA_TYPE_TEMPORAL_POINT_INFO, which shall only "
                  "appear in an OBU_METADATA_SHORT",
