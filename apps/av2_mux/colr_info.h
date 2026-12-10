@@ -36,16 +36,15 @@ std::optional<ColrInfo> extract_colr_info(const OBUParser& parser);
 // Used to pick colr for a new sample entry created at a CVS boundary.
 std::optional<ColrInfo> extract_colr_info_from_tu(const TemporalUnit& tu);
 
-// HDR10 static metadata for the ISOBMFF 'clli' box, copied verbatim from the AV2
-// METADATA_TYPE_HDR_CLL payload (spec 5.17.5).
+// Content light level for the ISOBMFF 'clli' box, copied verbatim from METADATA_TYPE_HDR_CLL.
 struct ClliInfo {
   uint16_t max_content_light_level;
   uint16_t max_pic_average_light_level;
 };
 
-// HDR10 static metadata for the ISOBMFF 'mdcv' box, copied verbatim from the AV2
-// METADATA_TYPE_HDR_MDCV payload (spec 5.17.6). AV2 already expresses these in SMPTE
-// ST 2086 integer units, so no conversion is applied.
+// Mastering display colour volume for the ISOBMFF 'mdcv' box, copied verbatim from
+// METADATA_TYPE_HDR_MDCV (already in SMPTE ST 2086 integer units). The order of the primaries is
+// not normative in AV2 and is not changed.
 struct MdcvInfo {
   uint16_t primary_chromaticity_x[3];
   uint16_t primary_chromaticity_y[3];

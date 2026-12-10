@@ -27,9 +27,7 @@ namespace {
 
 constexpr uint32_t kSampleEntryTypeAv02 = MP4_FOUR_CHAR_CODE('a', 'v', '0', '2');
 constexpr uint32_t kSampleEntryTypeAvI2 = MP4_FOUR_CHAR_CODE('a', 'v', 'I', '2');
-// Superseded spellings, still accepted on read: 'av2E' and 'av2e' are what the muxer
-// wrote before av2-isobmff PR #132, so files produced by earlier builds of this tool
-// still demux.
+// Superseded 4CCs written by earlier builds of this tool, still accepted on read.
 constexpr uint32_t kSampleEntryTypeAv2E = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'E');
 constexpr uint32_t kSampleEntryTypeAv2e = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'e');
 

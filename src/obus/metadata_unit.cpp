@@ -12,11 +12,25 @@
 #include <spdlog/spdlog.h>
 #include <av2_obu/core/logging.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdio>
+#include <string>
 
 #include <av2_obu/obus/metadata_unit.h>
 
 namespace av2_obu {
+
+namespace {
+// 8-4-4-4-12 hex form of a UUID
+std::string uuid_to_string(const std::array<uint8_t, 16>& u) {
+  char buf[37];
+  snprintf(buf, sizeof(buf),
+           "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", u[0], u[1], u[2],
+           u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+  return buf;
+}
+}  // namespace
 
 bool MetadataUnit::parse_simple_header(BitstreamReader& br) {
   // Parse short metadata unit header
@@ -121,12 +135,10 @@ bool MetadataUnit::parse_payload(BitstreamReader& br, uint32_t short_payload_siz
   MetadataType type = get_metadata_type();
   LIB_DEBUG("  Parsing metadata_unit payload for type: {}", to_string(type));
 
-  // metadataPayloadSize is signalled as muh_payload_size by metadata_group_obu(); for
-  // metadata_short_obu() it is not signalled and the caller derives it from obuPayloadSize
-  // (spec 5.17.2: "metadataPayloadSize = obuPayloadSize - 2 - Leb128Bytes").
+  // Group OBU: signalled as muh_payload_size. Short OBU: derived by the caller.
   metadata_payload_size_ = (muh_payload_size_ > 0) ? muh_payload_size_ : short_payload_size;
 
-  // Track position so the metadata_unit_remaining_bit padding can be consumed (spec 5.17.1)
+  // Track position to consume metadata_unit_remaining_bit later
   uint32_t start_bit_pos = 0;
   bool has_payload_size = (metadata_payload_size_ > 0);
 
@@ -167,9 +179,7 @@ bool MetadataUnit::parse_payload(BitstreamReader& br, uint32_t short_payload_siz
       LIB_DEBUG("      luminance_max: {}", luminance_max_);
       LIB_DEBUG("      luminance_min: {}", luminance_min_);
 
-      // Spec 6.16.6 valid ranges. Out-of-range is NOT a conformance failure: the spec says
-      // "Values outside this range indicate that the coordinate is unknown or unspecified"
-      // (likewise for the luminances), so warn only and keep the parsed values.
+      // Out-of-range values mean unknown or unspecified, not non-conformant: warn only.
       for (int i = 0; i < 3; i++) {
         if (primary_chromaticity_x_[i] < 5 || primary_chromaticity_x_[i] > 37000) {
           LIB_WARN("    primary_chromaticity_x[{}] = {} is outside the valid range 5..37000; "
@@ -202,8 +212,7 @@ bool MetadataUnit::parse_payload(BitstreamReader& br, uint32_t short_payload_siz
                  "treated as unknown or unspecified",
                  luminance_min_);
       }
-      // Spec 6.16.6: "It is a requirement of bitstream conformance that when luminance_max is
-      // equal to 50000, luminance_min shall not be equal to 50000."
+      // Conformance requires luminance_min != 50000 when luminance_max == 50000.
       if (luminance_max_ == 50000 && luminance_min_ == 50000) {
         LIB_WARN("    luminance_max and luminance_min are both 50000, which the spec forbids "
                  "as a requirement of bitstream conformance");
@@ -495,49 +504,41 @@ bool MetadataUnit::parse_payload(BitstreamReader& br, uint32_t short_payload_siz
     case MetadataType::USER_DATA_UNREGISTERED:
       LIB_DEBUG("    Parsing USER_DATA_UNREGISTERED metadata");
       {
-        // Spec 5.17.13: uuid_iso_iec_11578 f(128), then
-        //   "for( i = 16; i < metadataPayloadSize; i++ ) user_data_payload_byte f(8)"
+        uuid_iso_iec_11578_ = {};
+        user_data_payload_bytes_.clear();
+        user_data_uuid_present_ = false;
+        if (!has_payload_size) {
+          // Without metadataPayloadSize the end of the unit is unknown
+          LIB_DEBUG("      (payload size unknown, not parsed)");
+          break;
+        }
+        if (metadata_payload_size_ < 16) {
+          // The UUID does not fit; the payload is skipped below
+          LIB_WARN("    USER_DATA_UNREGISTERED payload is {} bytes, shorter than the 16-byte UUID",
+                   metadata_payload_size_);
+          break;
+        }
         for (int i = 0; i < 16; i++) {
           uuid_iso_iec_11578_[i] = static_cast<uint8_t>(br.read_bits(8));
         }
-        LIB_DEBUG(
-          "      uuid_iso_iec_11578: "
-          "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:"
-          "02x}{:02x}{:02x}",
-          uuid_iso_iec_11578_[0], uuid_iso_iec_11578_[1], uuid_iso_iec_11578_[2],
-          uuid_iso_iec_11578_[3], uuid_iso_iec_11578_[4], uuid_iso_iec_11578_[5],
-          uuid_iso_iec_11578_[6], uuid_iso_iec_11578_[7], uuid_iso_iec_11578_[8],
-          uuid_iso_iec_11578_[9], uuid_iso_iec_11578_[10], uuid_iso_iec_11578_[11],
-          uuid_iso_iec_11578_[12], uuid_iso_iec_11578_[13], uuid_iso_iec_11578_[14],
-          uuid_iso_iec_11578_[15]);
+        user_data_uuid_present_ = true;
+        LIB_DEBUG("      uuid_iso_iec_11578: {}", uuid_to_string(uuid_iso_iec_11578_));
 
-        user_data_payload_bytes_.clear();
-        if (has_payload_size && metadata_payload_size_ > 16) {
-          for (uint32_t i = 16; i < metadata_payload_size_; i++) {
-            user_data_payload_bytes_.push_back(static_cast<uint8_t>(br.read_bits(8)));
-          }
-          LIB_DEBUG("      user_data_payload_byte: {} bytes", user_data_payload_bytes_.size());
-        } else if (!has_payload_size) {
-          // Without metadataPayloadSize we cannot know where the user data ends
-          LIB_DEBUG("      user_data_payload_byte: (size unknown, not parsed)");
+        for (uint32_t i = 16; i < metadata_payload_size_; i++) {
+          user_data_payload_bytes_.push_back(static_cast<uint8_t>(br.read_bits(8)));
         }
+        LIB_DEBUG("      user_data_payload_byte: {} bytes", user_data_payload_bytes_.size());
       }
       break;
 
     default:
-      // Spec 5.17.1 NOTE: "Decoders should ignore the metadata_unit() if they do not understand
-      // the metadata_type." Read nothing here; the metadata_unit_remaining_bit loop below then
-      // skips the whole metadataPayloadSize, which keeps the OBU byte-aligned for
-      // trailing_bits() so the OBU is still retained (and can still be copied by a mux tool).
+      // Unknown or reserved types are ignored: the remaining-bits loop below skips the payload.
       LIB_WARN("    Unknown or reserved metadata_type {}; skipping its {} byte payload",
                metadata_type_, metadata_payload_size_);
       break;
   }
 
-  // Consume the metadata_unit_remaining_bit padding (spec 5.17.1):
-  //   "remainingMuPayloadBits = metadataPayloadSize * 8 - parsedPayloadBits
-  //    for ( j = 0; j < remainingMuPayloadBits; j++ ) metadata_unit_remaining_bit f(1)"
-  // This also skips the payload of an unrecognised metadata_type (see the default case above).
+  // Consume metadata_unit_remaining_bit (this also skips the payload of an unknown type)
   if (has_payload_size) {
     uint32_t current_bit_pos = static_cast<uint32_t>(br.bits_read());
     uint32_t bits_consumed = current_bit_pos - start_bit_pos;
@@ -666,6 +667,11 @@ void MetadataUnit::dump() const {
       LIB_DEBUG("      frame_presentation_time_length_minus_1: {}",
                     int(frame_presentation_time_length_minus_1_));
       LIB_DEBUG("      frame_presentation_time: {}", frame_presentation_time_);
+    } else if (type == MetadataType::USER_DATA_UNREGISTERED) {
+      if (user_data_uuid_present_) {
+        LIB_DEBUG("      uuid_iso_iec_11578: {}", uuid_to_string(uuid_iso_iec_11578_));
+        LIB_DEBUG("      user_data_payload_byte: {} bytes", user_data_payload_bytes_.size());
+      }
     } else if (type == MetadataType::BANDING_HINTS) {
       LIB_DEBUG("      coding_banding_present_flag: {}", int(coding_banding_present_flag_));
       LIB_DEBUG("      source_banding_present_flag: {}", int(source_banding_present_flag_));
@@ -851,6 +857,23 @@ nlohmann::ordered_json MetadataUnit::to_json() const {
     } else if (type == MetadataType::TEMPORAL_POINT_INFO) {
       j["frame_presentation_time_length_minus_1"] = frame_presentation_time_length_minus_1_;
       j["frame_presentation_time"] = frame_presentation_time_;
+    } else if (type == MetadataType::USER_DATA_UNREGISTERED) {
+      if (user_data_uuid_present_) {
+        j["uuid_iso_iec_11578"] = uuid_to_string(uuid_iso_iec_11578_);
+        const size_t MAX_PREVIEW_BYTES = 64;
+        std::string hex_payload;
+        char buf[3];
+        size_t bytes_to_show = std::min(user_data_payload_bytes_.size(), MAX_PREVIEW_BYTES);
+        for (size_t i = 0; i < bytes_to_show; i++) {
+          snprintf(buf, sizeof(buf), "%02x", user_data_payload_bytes_[i]);
+          hex_payload += buf;
+        }
+        if (user_data_payload_bytes_.size() > MAX_PREVIEW_BYTES) {
+          hex_payload += "... (truncated)";
+        }
+        j["user_data_payload_bytes"] = hex_payload;
+        j["user_data_payload_size"] = user_data_payload_bytes_.size();
+      }
     } else if (type == MetadataType::BANDING_HINTS) {
       j["coding_banding_present_flag"] = coding_banding_present_flag_;
       j["source_banding_present_flag"] = source_banding_present_flag_;
