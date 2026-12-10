@@ -19,8 +19,8 @@
 namespace av2_obu {
 
 // film_grain_config(): up to 1 + 19 bits depending on conditions; updates fhi.{apply_grain, fgm_id, grain_seed}.
-static void parse_film_grain_config(BitstreamReader& br, const AV2SequenceHeader& sh,
-                                    FrameHeaderInfo& fhi) {
+void parse_film_grain_config(BitstreamReader& br, const AV2SequenceHeader& sh,
+                             FrameHeaderInfo& fhi) {
   if (!sh.film_grain_params_present ||
       (!fhi.immediate_output_frame && !fhi.implicit_output_frame)) {
     fhi.apply_grain = 0;
@@ -36,8 +36,9 @@ static void parse_film_grain_config(BitstreamReader& br, const AV2SequenceHeader
   }
 }
 
-bool FrameHeaderInfo::parse_lightweight(BitstreamReader& br, OBUType obu_type,
-                                        const AV2SequenceHeader& sh) {
+bool FrameHeaderInfo::parse_prefix(BitstreamReader& br, OBUType obu_type,
+                                   const AV2SequenceHeader& sh, bool& finished) {
+  finished = false;
   // The keyFrame (CLK || OLK) helper from the spec is only needed for state we don't track
   // in lightweight (LCR activation, RefValid reset, OlkEncountered), so we don't bind it.
   // IsBridge is needed locally and exposed in the struct.
@@ -98,6 +99,7 @@ bool FrameHeaderInfo::parse_lightweight(BitstreamReader& br, OBUType obu_type,
       // SEF always produces an output picture (the previously decoded frame is shown).
       is_output_frame = true;
       parsed = true;
+      finished = true;
       return true;
     }
 
@@ -228,6 +230,16 @@ bool FrameHeaderInfo::parse_lightweight(BitstreamReader& br, OBUType obu_type,
   } else {
     refresh_frame_flags = br.read_bits(sh.inter_config.NumRefFrames);
   }
+
+  return true;
+}
+
+bool FrameHeaderInfo::parse_lightweight(BitstreamReader& br, OBUType obu_type,
+                                        const AV2SequenceHeader& sh) {
+  bool finished = false;
+  if (!parse_prefix(br, obu_type, sh, finished)) return false;
+  if (finished) return true;
+  const bool IsBridge = this->IsBridge;
 
   // --- Frame size and reference info for intra vs inter ---
   if (FrameIsIntra) {

@@ -18,6 +18,7 @@
 
 #include <av2_obu/core/av2_types.h>
 #include <av2_obu/core/bitstream_reader.h>
+#include <av2_obu/core/tile_grid.h>
 
 namespace av2_obu {
 
@@ -62,11 +63,21 @@ struct SequencePartitionConfig {
   json to_json() const;
 };
 
+// seg_info() result: FeatureEnabled / FeatureData per segment.
+struct SegFeatures {
+  bool enabled[MAX_SEGMENTS][SEG_LVL_MAX] = {};
+  int32_t data[MAX_SEGMENTS][SEG_LVL_MAX] = {};
+};
+
+// seg_info( numSegments ); data is clipped as in the spec.
+void parse_seg_info(BitstreamReader& br, uint32_t num_segments, SegFeatures& out);
+
 // Sequence segment config
 struct SequenceSegmentConfig {
   uint32_t enable_ext_seg = 0;
   uint32_t seq_seg_info_present_flag = 0;
   uint32_t seq_allow_seg_info_change = 0;
+  SegFeatures seq_features;  // SeqFeatureEnabled / SeqFeatureData; valid iff seq_seg_info_present_flag
 
   // Computed values
   uint32_t MaxSegments = 8;
@@ -211,6 +222,7 @@ struct SequenceFilterConfig {
 struct SequenceTileConfig {
   uint32_t seq_tile_info_present_flag = 0;
   uint32_t allow_tile_info_change = 0;
+  TileGrid grid;  // SeqSbRowStarts etc.; valid iff seq_tile_info_present_flag
 
   bool parse(BitstreamReader& br, uint32_t frameWidth, uint32_t frameHeight,
              bool use_256x256_superblock, bool use_128x128_superblock, uint32_t seq_level_idx,
