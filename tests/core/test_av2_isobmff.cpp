@@ -1393,7 +1393,11 @@ TEST(AV2ISOBMFFTest, ParseFrameRate) {
 
   for (const char* bad : {"", "0", "-1", "abc", "nan", "inf", " 30", "+30", "29.97fps", "1e12",
                           "30000/0", "0/1001", "30000/", "/1001", "30000/1001abc", "30/-1",
-                          "30/1/1", "4294967296/1", "30000 / 1001"}) {
+                          "30/1/1", "4294967296/1", "30000 / 1001",
+                          // strtod accepts C99 hex floats and consumes the whole string, so the
+                          // end-pointer check alone lets these through: 0x1E is 30 and 0x1Eabc
+                          // is 125628.
+                          "0x1E", "0X10", "0x1p4", "0x1Eabc", "0X10abc"}) {
     UserOptions u;
     EXPECT_FALSE(parse_frame_rate(bad, &u)) << "'" << bad << "'";
   }

@@ -45,6 +45,11 @@ bool parse_frame_rate(const std::string& spec, UserOptions* opts) {
   if (slash == std::string::npos) {
     // Decimal form. frame_rate_num/den stay 0, so determine_strategy() keeps the
     // timescale = fps * 1000 behaviour.
+    // Only plain decimal digits and one dot: strtod would otherwise accept a C99
+    // hexadecimal literal, consuming all of it so the end-pointer check below still
+    // passes. "0x1Eabc" is a valid hex number (125628) and would configure a
+    // 125628 fps track.
+    if (spec.find_first_not_of("0123456789.") != std::string::npos) return false;
     if (!std::isdigit(static_cast<unsigned char>(spec[0])) && spec[0] != '.') return false;
     char* end = nullptr;
     const double v = std::strtod(spec.c_str(), &end);
