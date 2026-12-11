@@ -294,13 +294,14 @@ TEST(MetadataTypeTest, NumberingFollowsAV2Spec) {
     {8, MetadataType::SCAN_TYPE, "METADATA_TYPE_SCAN_TYPE"},
     {9, MetadataType::TEMPORAL_POINT_INFO, "METADATA_TYPE_TEMPORAL_POINT_INFO"},
     {10, MetadataType::USER_DATA_UNREGISTERED, "METADATA_TYPE_USER_DATA_UNREGISTERED"},
+    {11, MetadataType::ALPHA_INFORMATION, "METADATA_TYPE_ALPHA_INFORMATION"},
   };
   for (const auto& e : expected) {
     EXPECT_EQ(to_metadata_type(e.value), e.type) << e.value;
     EXPECT_EQ(to_string(e.type), e.name) << e.value;
     EXPECT_EQ(static_cast<uint32_t>(e.type), e.value) << e.name;
   }
-  EXPECT_EQ(to_metadata_type(11), MetadataType::UNKNOWN_METADATA);
+  EXPECT_EQ(to_metadata_type(12), MetadataType::UNKNOWN_METADATA);
 }
 
 // metadata_temporal_point_info() is 15 bits for a 10-bit time. In a metadata short OBU the payload
@@ -374,6 +375,128 @@ TEST_F(AV2OBUParserTest, UserDataUnregisteredShorterThanUuidIsSkipped) {
   EXPECT_TRUE(m->get_metadata_unit().get_user_data_payload_bytes().empty());
   const auto j = parser->to_json();
   EXPECT_FALSE(j["obus"][0]["metadata_unit"].contains("uuid_iso_iec_11578"));
+  std::remove(fname);
+}
+
+// METADATA_TYPE_ALPHA_INFORMATION (11) in a metadata group OBU, xlayer 1, non-simple mode:
+// straight, 10-bit values, msb_align 0, clip_idc 2, incr 0, transparent 64, opaque 940.
+TEST_F(AV2OBUParserTest, AlphaInformationGroupFullParams) {
+  const std::vector<uint8_t> data = {
+    0x0F, 0xA4, 0x01,                    // OBU_METADATA_GROUP, ext: xlayer 1 mlayer 0
+    0x20, 0x00,                          // necessity NECESSARY, 1 unit
+    0x0B, 0x06, 0x05, 0x20, 0x00,        // type 11, hdr size 3, payload 5, LAYER_GLOBAL, GLOBAL_P
+    0x04, 0xA0, 0x81, 0xD6, 0x00, 0x80,  // alpha payload (5 bytes) + trailing bits
+  };
+  const char* fname = "test_alpha_group_full.obu";
+  createTestFile(fname, data);
+  ASSERT_TRUE(parser->parse_file(fname));
+  ASSERT_EQ(parser->obus().size(), 1u);
+  const auto* g = dynamic_cast<const MetadataGroupOBU*>(parser->obus()[0].get());
+  ASSERT_NE(g, nullptr);
+  ASSERT_EQ(g->get_units().size(), 1u);
+  const auto& u = g->get_units()[0];
+  EXPECT_EQ(u.get_metadata_type(), MetadataType::ALPHA_INFORMATION);
+  const auto& a = u.get_alpha_information();
+  EXPECT_EQ(a.use_idc, static_cast<uint32_t>(AlphaUseIdc::ALPHA_STRAIGHT));
+  EXPECT_FALSE(a.simple_flag);
+  EXPECT_EQ(a.value_length_minus_1, 9u);
+  EXPECT_FALSE(a.bitdepth_msb_align_flag);
+  EXPECT_EQ(a.clip_idc, 2u);
+  EXPECT_FALSE(a.incr_flag);
+  EXPECT_EQ(a.transparent_value, 64u);
+  EXPECT_EQ(a.opaque_value(8), 940u);  // signaled, bit depth argument unused
+  EXPECT_FALSE(a.native_color_domain_flag);
+  // LAYER_GLOBAL with obu_xlayer_id 1: all embedded layers of xlayer 1 only
+  EXPECT_TRUE(u.applies_to_layer(1, 0));
+  EXPECT_TRUE(u.applies_to_layer(1, 1));
+  EXPECT_FALSE(u.applies_to_layer(0, 0));
+  std::remove(fname);
+}
+
+// Same type in a metadata short OBU, simple mode, premultiplied. The 4 unused bits of the payload
+// byte are metadata_unit_remaining_bit.
+TEST_F(AV2OBUParserTest, AlphaInformationShortSimple) {
+  const std::vector<uint8_t> data = {
+    0x06, 0xA0, 0x01,  // OBU_METADATA_SHORT, ext: xlayer 1 mlayer 0
+    0x10, 0x0B,        // is_suffix 0, LAYER_GLOBAL, cancel 0, GLOBAL_PERSISTENCE; type 11
+    0x30,              // use_idc 1 (premultiplied), simple_flag 1, 4 remaining bits
+    0x80,              // trailing bits
+  };
+  const char* fname = "test_alpha_short_simple.obu";
+  createTestFile(fname, data);
+  ASSERT_TRUE(parser->parse_file(fname));
+  ASSERT_EQ(parser->obus().size(), 1u);
+  const auto* m = dynamic_cast<const MetadataOBU*>(parser->obus()[0].get());
+  ASSERT_NE(m, nullptr);
+  const auto& u = m->get_metadata_unit();
+  const auto& a = u.get_alpha_information();
+  EXPECT_EQ(a.use_idc, static_cast<uint32_t>(AlphaUseIdc::ALPHA_PREMULTIPLIED));
+  EXPECT_TRUE(a.simple_flag);
+  EXPECT_EQ(a.opaque_value(8), 255u);   // (1 << AlphaBitDepth) - 1
+  EXPECT_EQ(a.opaque_value(10), 1023u);
+  EXPECT_TRUE(u.applies_to_layer(1, 0));
+  const auto j = parser->to_json();
+  EXPECT_EQ(j["obus"][0]["metadata_unit"]["ai_alpha_use_name"].get<std::string>(),
+            "ALPHA_PREMULTIPLIED");
+  std::remove(fname);
+}
+
+// LAYER_VALUES from a GLOBAL_XLAYER_ID OBU: xlayer 1 -> mlayer 0, xlayer 3 -> mlayers 0 and 1.
+// Also covers the native color domain fields (7-bit values, ALPHA_UNSPECIFIED).
+TEST_F(AV2OBUParserTest, AlphaInformationLayerValuesAndColorDomain) {
+  // alpha payload: use_idc 2, simple 0, len-1 6, msb_align 1, clip 1, incr 0, transparent 0,
+  // opaque 127, native 1, range 1, primaries 9, transfer 16, matrix 9  (53 bits -> 7 bytes)
+  const std::vector<uint8_t> data = {
+    0x17, 0xA4, 0x1F,                    // OBU_METADATA_GROUP, ext: xlayer 31 (global)
+    0x20, 0x00,                          // NECESSARY, 1 unit
+    0x0B, 0x12, 0x07, 0x60, 0x00,        // type 11, hdr size 9, payload 7, LAYER_VALUES
+    0x00, 0x00, 0x00, 0x0A,              // muh_xlayer_map: xlayers 1 and 3
+    0x01, 0x03,                          // muh_mlayer_map for x1, x3
+    0x43, 0x50, 0x0F, 0xF8, 0x48, 0x80, 0x48,  // alpha payload
+    0x80,                                // trailing bits
+  };
+  const char* fname = "test_alpha_layer_values.obu";
+  createTestFile(fname, data);
+  ASSERT_TRUE(parser->parse_file(fname));
+  ASSERT_EQ(parser->obus().size(), 1u);
+  const auto* g = dynamic_cast<const MetadataGroupOBU*>(parser->obus()[0].get());
+  ASSERT_NE(g, nullptr);
+  const auto& u = g->get_units().at(0);
+  EXPECT_TRUE(u.applies_to_layer(1, 0));
+  EXPECT_FALSE(u.applies_to_layer(1, 1));
+  EXPECT_TRUE(u.applies_to_layer(3, 0));
+  EXPECT_TRUE(u.applies_to_layer(3, 1));
+  EXPECT_FALSE(u.applies_to_layer(0, 0));
+  EXPECT_FALSE(u.applies_to_layer(2, 0));
+  const auto& a = u.get_alpha_information();
+  EXPECT_EQ(a.use_idc, static_cast<uint32_t>(AlphaUseIdc::ALPHA_UNSPECIFIED));
+  EXPECT_EQ(a.value_length_minus_1, 6u);
+  EXPECT_TRUE(a.bitdepth_msb_align_flag);
+  EXPECT_EQ(a.clip_idc, 1u);
+  EXPECT_EQ(a.transparent_value, 0u);
+  EXPECT_EQ(a.opaque_value(8), 127u);
+  EXPECT_TRUE(a.native_color_domain_flag);
+  EXPECT_EQ(a.color_range, 1u);
+  EXPECT_EQ(a.color_primaries, 9u);
+  EXPECT_EQ(a.transfer_characteristics, 16u);
+  EXPECT_EQ(a.matrix_coefficients, 9u);
+  std::remove(fname);
+}
+
+// ai_alpha_use_idc above ALPHA_UNSPECIFIED is reserved: nothing after it is interpreted.
+TEST_F(AV2OBUParserTest, AlphaInformationReservedUseIdcIsSkipped) {
+  const std::vector<uint8_t> data = {
+    0x07, 0xA0, 0x01, 0x10, 0x0B, 0xFF, 0xFF, 0x80,  // short OBU, payload 0xFF 0xFF
+  };
+  const char* fname = "test_alpha_reserved.obu";
+  createTestFile(fname, data);
+  ASSERT_TRUE(parser->parse_file(fname));
+  ASSERT_EQ(parser->obus().size(), 1u);
+  const auto* m = dynamic_cast<const MetadataOBU*>(parser->obus()[0].get());
+  ASSERT_NE(m, nullptr);
+  const auto& a = m->get_metadata_unit().get_alpha_information();
+  EXPECT_EQ(a.use_idc, 7u);
+  EXPECT_FALSE(a.parsed_params);
   std::remove(fname);
 }
 

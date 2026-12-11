@@ -33,7 +33,8 @@ bool MetadataOBU::parse_payload(std::ifstream& ifs) {
     LIB_DEBUG("  metadata_is_suffix: {}", int(metadata_is_suffix_));
 
     // Parse short metadata unit header
-    if (!metadata_unit_.parse_simple_header(br)) {
+    if (!metadata_unit_.parse_simple_header(br, header_.get_xlayer_id(),
+                                           header_.get_mlayer_id())) {
       LIB_WARN("Failed to parse metadata unit header");
       return true;
     }
