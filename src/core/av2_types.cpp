@@ -108,6 +108,7 @@ const std::map<MetadataType, std::string> METADATA_TYPE_NAMES = {
   {MetadataType::SCAN_TYPE, "METADATA_TYPE_SCAN_TYPE"},
   {MetadataType::TEMPORAL_POINT_INFO, "METADATA_TYPE_TEMPORAL_POINT_INFO"},
   {MetadataType::USER_DATA_UNREGISTERED, "METADATA_TYPE_USER_DATA_UNREGISTERED"},
+  {MetadataType::ALPHA_INFORMATION, "METADATA_TYPE_ALPHA_INFORMATION"},
   {MetadataType::UNKNOWN_METADATA, "UNKNOWN_METADATA"}};
 
 const std::map<uint32_t, MetadataType> VALUE_TO_METADATA_TYPE = {
@@ -121,7 +122,8 @@ const std::map<uint32_t, MetadataType> VALUE_TO_METADATA_TYPE = {
   {7, MetadataType::ICC_PROFILE},
   {8, MetadataType::SCAN_TYPE},
   {9, MetadataType::TEMPORAL_POINT_INFO},
-  {10, MetadataType::USER_DATA_UNREGISTERED}};
+  {10, MetadataType::USER_DATA_UNREGISTERED},
+  {11, MetadataType::ALPHA_INFORMATION}};
 }  // namespace
 
 std::string to_string(OBUType type) {

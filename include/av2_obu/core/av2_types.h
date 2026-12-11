@@ -81,7 +81,16 @@ enum class MetadataType : uint32_t {
   SCAN_TYPE = 8,
   TEMPORAL_POINT_INFO = 9,
   USER_DATA_UNREGISTERED = 10,  // METADATA_TYPE_USER_DATA_UNREGISTERED
+  ALPHA_INFORMATION = 11,       // METADATA_TYPE_ALPHA_INFORMATION
   UNKNOWN_METADATA = 999        // For invalid/unknown metadata types
+};
+
+// ai_alpha_use_idc (metadata alpha information)
+enum class AlphaUseIdc : uint32_t {
+  ALPHA_STRAIGHT = 0,       // texture is to be multiplied by alpha
+  ALPHA_PREMULTIPLIED = 1,  // texture already multiplied by alpha
+  ALPHA_UNSPECIFIED = 2,    // usage determined by external means
+  // 3-7 reserved
 };
 
 // muh_layer_idc
