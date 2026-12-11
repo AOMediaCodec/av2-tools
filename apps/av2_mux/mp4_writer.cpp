@@ -28,12 +28,16 @@ constexpr uint32_t kBrandAv02 = MP4_FOUR_CHAR_CODE('a', 'v', '0', '2');
 constexpr uint32_t kBrandIso6 = MP4_FOUR_CHAR_CODE('i', 's', 'o', '6');
 constexpr uint32_t kAtomTypeAv2C = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'C');
 constexpr uint32_t kAtomTypeAv2c = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'c');
-constexpr uint32_t kSampleEntryTypeAv2E = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'E');
-constexpr uint32_t kSampleEntryTypeAv2e = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'e');
+// av2-isobmff sample entry 4CCs: the third character is ASCII zero for out-of-band and
+// uppercase "I" for in-band.
+constexpr uint32_t kSampleEntryTypeAv02 = MP4_FOUR_CHAR_CODE('a', 'v', '0', '2');
+constexpr uint32_t kSampleEntryTypeAvI2 = MP4_FOUR_CHAR_CODE('a', 'v', 'I', '2');
 constexpr uint32_t kAtomTypeColr = MP4_FOUR_CHAR_CODE('c', 'o', 'l', 'r');
 constexpr uint32_t kColourTypeNclx = MP4_FOUR_CHAR_CODE('n', 'c', 'l', 'x');
 constexpr uint32_t kAtomTypePixi = MP4_FOUR_CHAR_CODE('p', 'i', 'x', 'i');
 constexpr uint32_t kAtomTypePasp = MP4_FOUR_CHAR_CODE('p', 'a', 's', 'p');
+constexpr uint32_t kAtomTypeClli = MP4_FOUR_CHAR_CODE('c', 'l', 'l', 'i');
+constexpr uint32_t kAtomTypeMdcv = MP4_FOUR_CHAR_CODE('m', 'd', 'c', 'v');
 
 // Allocate an MP4Handle and copy bytes into it.
 MP4Handle make_handle(const void* data, size_t size) {
@@ -151,9 +155,9 @@ bool Mp4Writer::add_video_track_inband(uint32_t timescale, uint16_t width, uint1
   }
 
   err = ISONewGeneralSampleDescription(track_, entry, /*dataRefIdx=*/1,
-                                       kSampleEntryTypeAv2e, av2c_atom);
+                                       kSampleEntryTypeAvI2, av2c_atom);
   if (err != MP4NoErr) {
-    MUX_ERROR("ISONewGeneralSampleDescription('av2e') failed (err={})", err);
+    MUX_ERROR("ISONewGeneralSampleDescription('avI2') failed (err={})", err);
     MP4DisposeHandle(entry);
     return false;
   }
@@ -249,7 +253,7 @@ uint32_t Mp4Writer::add_sample_entry(const OutOfBandAV2CodecConfigurationBox& av
     return 0;
   }
 
-  err = ISONewGeneralSampleDescription(track_, entry, /*dataRefIdx=*/1, kSampleEntryTypeAv2E,
+  err = ISONewGeneralSampleDescription(track_, entry, /*dataRefIdx=*/1, kSampleEntryTypeAv02,
                                        av2c_atom);
   if (err != MP4NoErr) {
     MUX_ERROR("ISONewGeneralSampleDescription failed (err={})", err);
@@ -344,6 +348,94 @@ bool Mp4Writer::add_pasp(uint32_t h_spacing, uint32_t v_spacing, uint32_t desc_i
   }
 
   MUX_DEBUG("Attached pasp ({}:{}, desc_idx={})", h_spacing, v_spacing, desc_idx);
+  return true;
+}
+
+bool Mp4Writer::add_clli(const ClliInfo& info, uint32_t desc_idx) {
+  auto it = sample_entries_.find(desc_idx);
+  if (it == sample_entries_.end() || !it->second) return false;
+
+  // ContentLightLevelBox (ISO/IEC 14496-12); the AV2 values use the same units.
+  uint8_t payload[4];
+  payload[0] = static_cast<uint8_t>((info.max_content_light_level >> 8) & 0xFF);
+  payload[1] = static_cast<uint8_t>(info.max_content_light_level & 0xFF);
+  payload[2] = static_cast<uint8_t>((info.max_pic_average_light_level >> 8) & 0xFF);
+  payload[3] = static_cast<uint8_t>(info.max_pic_average_light_level & 0xFF);
+
+  MP4Handle h = make_handle(payload, sizeof(payload));
+  if (!h) {
+    MUX_ERROR("MP4NewHandle(clli payload) failed");
+    return false;
+  }
+
+  MP4GenericAtom atom = nullptr;
+  MP4Err err = MP4NewForeignAtom(&atom, kAtomTypeClli, h);
+  if (err != MP4NoErr || !atom) {
+    MUX_ERROR("MP4NewForeignAtom('clli') failed (err={})", err);
+    MP4DisposeHandle(h);
+    return false;
+  }
+
+  err = ISOAddAtomToSampleDescription(it->second, atom);
+  if (err != MP4NoErr) {
+    MUX_ERROR("ISOAddAtomToSampleDescription('clli') failed (err={})", err);
+    return false;
+  }
+
+  MUX_DEBUG("Attached clli (desc_idx={}, max_cll={} max_fall={})", desc_idx,
+            info.max_content_light_level, info.max_pic_average_light_level);
+  return true;
+}
+
+bool Mp4Writer::add_mdcv(const MdcvInfo& info, uint32_t desc_idx) {
+  auto it = sample_entries_.find(desc_idx);
+  if (it == sample_entries_.end() || !it->second) return false;
+
+  // MasteringDisplayColourVolumeBox (ISO/IEC 14496-12), same field order and units as the AV2
+  // payload. Copied verbatim: the order of the primaries is not normative, so it is not changed.
+  uint8_t payload[24];
+  size_t k = 0;
+  auto put16 = [&](uint16_t v) {
+    payload[k++] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    payload[k++] = static_cast<uint8_t>(v & 0xFF);
+  };
+  auto put32 = [&](uint32_t v) {
+    payload[k++] = static_cast<uint8_t>((v >> 24) & 0xFF);
+    payload[k++] = static_cast<uint8_t>((v >> 16) & 0xFF);
+    payload[k++] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    payload[k++] = static_cast<uint8_t>(v & 0xFF);
+  };
+  for (int i = 0; i < 3; i++) {
+    put16(info.primary_chromaticity_x[i]);
+    put16(info.primary_chromaticity_y[i]);
+  }
+  put16(info.white_point_chromaticity_x);
+  put16(info.white_point_chromaticity_y);
+  put32(info.luminance_max);
+  put32(info.luminance_min);
+
+  MP4Handle h = make_handle(payload, sizeof(payload));
+  if (!h) {
+    MUX_ERROR("MP4NewHandle(mdcv payload) failed");
+    return false;
+  }
+
+  MP4GenericAtom atom = nullptr;
+  MP4Err err = MP4NewForeignAtom(&atom, kAtomTypeMdcv, h);
+  if (err != MP4NoErr || !atom) {
+    MUX_ERROR("MP4NewForeignAtom('mdcv') failed (err={})", err);
+    MP4DisposeHandle(h);
+    return false;
+  }
+
+  err = ISOAddAtomToSampleDescription(it->second, atom);
+  if (err != MP4NoErr) {
+    MUX_ERROR("ISOAddAtomToSampleDescription('mdcv') failed (err={})", err);
+    return false;
+  }
+
+  MUX_DEBUG("Attached mdcv (desc_idx={}, luminance {}..{})", desc_idx, info.luminance_min,
+            info.luminance_max);
   return true;
 }
 
@@ -515,6 +607,16 @@ bool Mp4Writer::flush_chunk() {
 bool Mp4Writer::finalize(const std::string& output_path) {
   if (!movie_) return false;
   if (!flush_chunk()) return false;
+
+  // Closing the media edit makes libisomedia compute the media duration. The fragmented path
+  // already does this in enable_fragmentation().
+  if (!fragmented_ && media_) {
+    MP4Err edit_err = MP4EndMediaEdits(media_);
+    if (edit_err != MP4NoErr) {
+      MUX_ERROR("MP4EndMediaEdits failed (err={})", edit_err);
+      return false;
+    }
+  }
 
   MP4Err err = MP4WriteMovieToFile(movie_, output_path.c_str());
   if (err != MP4NoErr) {

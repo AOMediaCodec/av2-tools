@@ -45,7 +45,7 @@ public:
   // OBUs that go into the ISOBMFF sample bytes.
   // Forbidden OBUs (OBU_CONTENT_INTERPRETATION, OBU_PADDING, and OBU_TEMPORAL_DELIMITER
   // when !keep_td) are always excluded. When strip_config_obus is true (OutOfBandAV2SampleEntry
-  // 'av2E'), configuration OBUs carried in 'av2C' are also excluded.
+  // 'av02'), configuration OBUs carried in 'av2C' are also excluded.
   std::vector<const BaseOBU*> sample_obus(bool keep_td = false,
                                           bool strip_config_obus = true) const;
 

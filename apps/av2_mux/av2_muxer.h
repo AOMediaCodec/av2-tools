@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -50,6 +51,15 @@ public:
 
 private:
   bool setup_video_track(const OBUParser& parser);
+  // Attaches 'clli' / 'mdcv' to a sample entry. With tu (the first TU of a CVS) only that TU is
+  // searched, so the entry describes that CVS; without it the whole stream is searched.
+  // Absent metadata is not an error; the boxes are simply omitted.
+  bool attach_hdr_static_metadata(const OBUParser& parser, uint32_t desc_idx,
+                                  const TemporalUnit* tu = nullptr);
+  // Warns when the CVS starting at this TU carries clli/mdcv metadata that differs from the boxes
+  // already written to the sample entry it shares. The entry is kept as is.
+  void warn_if_hdr_differs_from_entry(const TemporalUnit& tu, uint32_t tu_index,
+                                      uint32_t desc_idx) const;
   bool check_doh_lifter_supported(const OBUParser& parser);
   bool write_tu(const TemporalUnit& tu, uint32_t tu_index, int32_t composition_offset);
   bool assemble_sample_bytes(const TemporalUnit& tu, std::vector<uint8_t>& out);
@@ -71,6 +81,13 @@ private:
 
   // One entry per distinct av2C configuration (CVS) registered with the writer.
   std::vector<SampleEntryRecord> sample_entries_;
+
+  // The clli/mdcv values written to each sample entry, by desc_idx.
+  struct HdrBoxes {
+    std::optional<ClliInfo> clli;
+    std::optional<MdcvInfo> mdcv;
+  };
+  std::map<uint32_t, HdrBoxes> hdr_by_desc_;
 
   // Maps TU index -> desc_idx, populated during setup_video_track().
   std::vector<uint32_t> tu_desc_idx_;
