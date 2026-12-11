@@ -418,7 +418,7 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
 
     if (!writer_.add_pixi(pixi, new_desc_idx)) return false;
     if (has_pasp && !writer_.add_pasp(pasp_h, pasp_v, new_desc_idx)) return false;
-    if (!attach_hdr_static_metadata(parser, new_desc_idx)) return false;
+    if (!attach_hdr_static_metadata(parser, new_desc_idx, &tus[i])) return false;
 
     MUX_DEBUG("configOBUs (desc_idx={}): {} OBU(s)", new_desc_idx, config_count);
     MUX_DEBUG("colr/nclx ({}): cp={} tc={} mc={} full_range={}",
@@ -446,15 +446,22 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
   return true;
 }
 
-bool Av2Muxer::attach_hdr_static_metadata(const OBUParser& parser, uint32_t desc_idx) {
-  if (auto clli = extract_clli_info(parser)) {
+bool Av2Muxer::attach_hdr_static_metadata(const OBUParser& parser, uint32_t desc_idx,
+                                          const TemporalUnit* tu) {
+  // Prefer the metadata carried by this CVS's own TU, the way colr does, and fall back to the
+  // stream-level search when the TU carries none.
+  auto clli = tu ? extract_clli_info_from_tu(*tu) : std::nullopt;
+  if (!clli) clli = extract_clli_info(parser);
+  if (clli) {
     if (!writer_.add_clli(*clli, desc_idx)) return false;
     MUX_DEBUG("clli: max_cll={} max_fall={}", clli->max_content_light_level,
               clli->max_pic_average_light_level);
   } else {
     MUX_DEBUG("No HDR_CLL metadata found; omitting clli box");
   }
-  if (auto mdcv = extract_mdcv_info(parser)) {
+  auto mdcv = tu ? extract_mdcv_info_from_tu(*tu) : std::nullopt;
+  if (!mdcv) mdcv = extract_mdcv_info(parser);
+  if (mdcv) {
     if (!writer_.add_mdcv(*mdcv, desc_idx)) return false;
     MUX_DEBUG("mdcv: luminance {}..{}", mdcv->luminance_min, mdcv->luminance_max);
   } else {

@@ -54,9 +54,15 @@ struct MdcvInfo {
   uint32_t luminance_min;
 };
 
-// First non-cancelled HDR_CLL / HDR_MDCV metadata unit in the stream, or nullopt if absent.
+// The HDR_CLL / HDR_MDCV unit in effect at the end of the stream, or nullopt if none is. A
+// later unit of the same type supersedes an earlier one, and a cancelling unit clears it.
 std::optional<ClliInfo> extract_clli_info(const OBUParser& parser);
 std::optional<MdcvInfo> extract_mdcv_info(const OBUParser& parser);
+
+// Same, scoped to a single TU's OBUs. Used at a CVS boundary, where the metadata belongs to
+// that CVS rather than to whatever the file happened to carry first.
+std::optional<ClliInfo> extract_clli_info_from_tu(const TemporalUnit& tu);
+std::optional<MdcvInfo> extract_mdcv_info_from_tu(const TemporalUnit& tu);
 
 // Resolves a CICP profile name (e.g. "bt709") to its ColrInfo. nullopt for unknown names
 std::optional<ColrInfo> colr_profile_by_name(const std::string& name);
