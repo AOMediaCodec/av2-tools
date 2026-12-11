@@ -1,0 +1,12 @@
+# Harness working dirs - never commit.
+# Generated per run: build trees, fixture bitstreams, assertion output, muxed MP4s.
+# Only the generators (gen_fixtures.py, assertions.py, mp4_dump.py, validate.sh) and
+# fixtures/manifest.json are tracked.
+build*/
+out/
+out-*/
+fixtures/*
+!fixtures/manifest.json
+fixtures-*/
+__pycache__/
+run.log

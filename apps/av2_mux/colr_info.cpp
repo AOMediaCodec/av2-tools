@@ -20,6 +20,8 @@
 #include <av2_obu/core/temporal_unit.h>
 #include <av2_obu/obus/content_interpretation_obu.h>
 #include <av2_obu/obus/layer_configuration_record_obu.h>
+#include <av2_obu/obus/metadata_group_obu.h>
+#include <av2_obu/obus/metadata_obu.h>
 #include <av2_obu/obus/operating_point_set_obu.h>
 
 namespace av2_obu {
@@ -112,7 +114,47 @@ std::optional<ColrInfo> extract_colr_info_impl(const Range& obus) {
   return std::nullopt;
 }
 
+// Every non-cancelled metadata unit of the given type, in bitstream order, from both
+// OBU_METADATA_SHORT and OBU_METADATA_GROUP. Callers take the first one.
+std::vector<const MetadataUnit*> hdr_units(const OBUParser& parser, MetadataType want) {
+  std::vector<const MetadataUnit*> out;
+  for (const auto& obu : parser.obus()) {
+    if (const auto* m = dynamic_cast<const MetadataOBU*>(obu.get())) {
+      const MetadataUnit& u = m->get_metadata_unit();
+      if (!u.is_cancelled() && u.get_metadata_type() == want) out.push_back(&u);
+    } else if (const auto* g = dynamic_cast<const MetadataGroupOBU*>(obu.get())) {
+      for (const MetadataUnit& u : g->get_units()) {
+        if (!u.is_cancelled() && u.get_metadata_type() == want) out.push_back(&u);
+      }
+    }
+  }
+  return out;
+}
+
 }  // namespace
+
+std::optional<ClliInfo> extract_clli_info(const OBUParser& parser) {
+  for (const MetadataUnit* u : hdr_units(parser, MetadataType::HDR_CLL)) {
+    return ClliInfo{u->get_max_cll(), u->get_max_fall()};
+  }
+  return std::nullopt;
+}
+
+std::optional<MdcvInfo> extract_mdcv_info(const OBUParser& parser) {
+  for (const MetadataUnit* u : hdr_units(parser, MetadataType::HDR_MDCV)) {
+    MdcvInfo m{};
+    for (int i = 0; i < 3; i++) {
+      m.primary_chromaticity_x[i] = u->get_primary_chromaticity_x(i);
+      m.primary_chromaticity_y[i] = u->get_primary_chromaticity_y(i);
+    }
+    m.white_point_chromaticity_x = u->get_white_point_chromaticity_x();
+    m.white_point_chromaticity_y = u->get_white_point_chromaticity_y();
+    m.luminance_max = u->get_luminance_max();
+    m.luminance_min = u->get_luminance_min();
+    return m;
+  }
+  return std::nullopt;
+}
 
 std::optional<ColrInfo> extract_colr_info(const OBUParser& parser) {
   return extract_colr_info_impl(parser.obus());

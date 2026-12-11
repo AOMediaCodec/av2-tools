@@ -25,8 +25,21 @@ namespace av2_obu {
 
 namespace {
 
+constexpr uint32_t kSampleEntryTypeAv02 = MP4_FOUR_CHAR_CODE('a', 'v', '0', '2');
+constexpr uint32_t kSampleEntryTypeAvI2 = MP4_FOUR_CHAR_CODE('a', 'v', 'I', '2');
+// Superseded 4CCs written by earlier builds of this tool, still accepted on read.
 constexpr uint32_t kSampleEntryTypeAv2E = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'E');
 constexpr uint32_t kSampleEntryTypeAv2e = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'e');
+
+// True when the sample entry carries its configuration OBUs in-band (samples) rather than
+// out-of-band in an 'av2C' box.
+constexpr bool is_inband_entry(uint32_t t) {
+  return t == kSampleEntryTypeAvI2 || t == kSampleEntryTypeAv2e;
+}
+
+constexpr bool is_av2_entry(uint32_t t) {
+  return t == kSampleEntryTypeAv02 || t == kSampleEntryTypeAv2E || is_inband_entry(t);
+}
 constexpr uint32_t kAtomTypeAv2C = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'C');
 constexpr uint32_t kAtomTypeAv2c = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'c');
 
@@ -109,7 +122,7 @@ bool sample_has_rap_frame(const std::vector<AnnexBObuSlice>& obus) {
   return false;
 }
 
-// Find the first track whose sample entry type is 'av2E' or 'av2e'.
+// Find the first track whose sample entry type is an AV2 one (current or superseded).
 uint32_t find_av2_track(MP4Movie movie, uint32_t* out_track_count, uint32_t* out_entry_type) {
   uint32_t count = 0;
   if (MP4GetMovieTrackCount(movie, &count) != MP4NoErr) return 0;
@@ -117,7 +130,7 @@ uint32_t find_av2_track(MP4Movie movie, uint32_t* out_track_count, uint32_t* out
   for (uint32_t i = 1; i <= count; ++i) {
     uint32_t entry_type = 0;
     if (MP4GetMovieIndTrackSampleEntryType(movie, i, &entry_type) != MP4NoErr) continue;
-    if (entry_type == kSampleEntryTypeAv2E || entry_type == kSampleEntryTypeAv2e) {
+    if (is_av2_entry(entry_type)) {
       if (out_entry_type) *out_entry_type = entry_type;
       return i;
     }
@@ -192,7 +205,7 @@ bool Av2Demuxer::demux(const std::string& input_mp4, const std::string& output_o
   uint32_t entry_type = 0;
   uint32_t track_idx = find_av2_track(movie, &track_count, &entry_type);
   if (track_idx == 0) {
-    spdlog::error("No AV2 video track ('av2E' or 'av2e') found in {} ({} track(s) total)",
+    spdlog::error("No AV2 video track ('av02' or 'avI2') found in {} ({} track(s) total)",
                   input_mp4, track_count);
     MP4DisposeMovie(movie);
     return false;

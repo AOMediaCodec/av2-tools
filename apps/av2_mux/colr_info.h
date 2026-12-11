@@ -36,6 +36,28 @@ std::optional<ColrInfo> extract_colr_info(const OBUParser& parser);
 // Used to pick colr for a new sample entry created at a CVS boundary.
 std::optional<ColrInfo> extract_colr_info_from_tu(const TemporalUnit& tu);
 
+// Content light level for the ISOBMFF 'clli' box, copied verbatim from METADATA_TYPE_HDR_CLL.
+struct ClliInfo {
+  uint16_t max_content_light_level;
+  uint16_t max_pic_average_light_level;
+};
+
+// Mastering display colour volume for the ISOBMFF 'mdcv' box, copied verbatim from
+// METADATA_TYPE_HDR_MDCV (already in SMPTE ST 2086 integer units). The order of the primaries is
+// not normative in AV2 and is not changed.
+struct MdcvInfo {
+  uint16_t primary_chromaticity_x[3];
+  uint16_t primary_chromaticity_y[3];
+  uint16_t white_point_chromaticity_x;
+  uint16_t white_point_chromaticity_y;
+  uint32_t luminance_max;
+  uint32_t luminance_min;
+};
+
+// First non-cancelled HDR_CLL / HDR_MDCV metadata unit in the stream, or nullopt if absent.
+std::optional<ClliInfo> extract_clli_info(const OBUParser& parser);
+std::optional<MdcvInfo> extract_mdcv_info(const OBUParser& parser);
+
 // Resolves a CICP profile name (e.g. "bt709") to its ColrInfo. nullopt for unknown names
 std::optional<ColrInfo> colr_profile_by_name(const std::string& name);
 
