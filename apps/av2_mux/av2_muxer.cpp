@@ -208,6 +208,17 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
     if (!writer_.add_colr_nclx(colr, 1)) return false;
     if (!writer_.add_pixi(pixi, 1)) return false;
     if (has_pasp && !writer_.add_pasp(pasp_h, pasp_v, 1)) return false;
+    // The single in-band entry describes the first CVS; later CVSs are checked against it.
+    const auto& all_tus = parser.temporal_units();
+    uint32_t first_sync = 0;
+    while (first_sync < all_tus.size() && !all_tus[first_sync].is_sync_sample()) ++first_sync;
+    if (!attach_hdr_static_metadata(parser, 1,
+                                    first_sync < all_tus.size() ? &all_tus[first_sync] : nullptr)) {
+      return false;
+    }
+    for (uint32_t i = first_sync + 1; i < all_tus.size(); ++i) {
+      if (all_tus[i].is_sync_sample()) warn_if_hdr_differs_from_entry(all_tus[i], i, 1);
+    }
     last_colr_ = colr;
     return true;
   }
@@ -369,6 +380,7 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
 
     if (!config_bytes.empty() && config_bytes == last_config_bytes) {
       tu_desc_idx_[i] = active_desc_idx;
+      warn_if_hdr_differs_from_entry(tus[i], i, active_desc_idx);
       continue;
     }
     last_config_bytes = config_bytes;
@@ -417,6 +429,7 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
 
     if (!writer_.add_pixi(pixi, new_desc_idx)) return false;
     if (has_pasp && !writer_.add_pasp(pasp_h, pasp_v, new_desc_idx)) return false;
+    if (!attach_hdr_static_metadata(parser, new_desc_idx, &tus[i])) return false;
 
     MUX_DEBUG("configOBUs (desc_idx={}): {} OBU(s)", new_desc_idx, config_count);
     MUX_DEBUG("colr/nclx ({}): cp={} tc={} mc={} full_range={}",
@@ -442,6 +455,64 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
   }
 
   return true;
+}
+
+bool Av2Muxer::attach_hdr_static_metadata(const OBUParser& parser, uint32_t desc_idx,
+                                          const TemporalUnit* tu) {
+  // clli/mdcv are optional, so unlike colr there is no fallback: a CVS whose own TU carries no
+  // such metadata gets no box, rather than inheriting the one from another CVS.
+  auto clli = tu ? extract_clli_info_from_tu(*tu) : extract_clli_info(parser);
+  hdr_by_desc_[desc_idx].clli = clli;
+  if (clli) {
+    if (!writer_.add_clli(*clli, desc_idx)) return false;
+    MUX_DEBUG("clli: max_cll={} max_fall={}", clli->max_content_light_level,
+              clli->max_pic_average_light_level);
+  } else {
+    MUX_DEBUG("No HDR_CLL metadata found; omitting clli box");
+  }
+  auto mdcv = tu ? extract_mdcv_info_from_tu(*tu) : extract_mdcv_info(parser);
+  hdr_by_desc_[desc_idx].mdcv = mdcv;
+  if (mdcv) {
+    if (!writer_.add_mdcv(*mdcv, desc_idx)) return false;
+    MUX_DEBUG("mdcv: luminance {}..{}", mdcv->luminance_min, mdcv->luminance_max);
+  } else {
+    MUX_DEBUG("No HDR_MDCV metadata found; omitting mdcv box");
+  }
+  return true;
+}
+
+namespace {
+
+std::string describe(const std::optional<ClliInfo>& c) {
+  if (!c) return "none";
+  return fmt::format("max_cll={} max_fall={}", c->max_content_light_level,
+                     c->max_pic_average_light_level);
+}
+
+std::string describe(const std::optional<MdcvInfo>& m) {
+  if (!m) return "none";
+  return fmt::format("luminance {}..{}, white point ({}, {})", m->luminance_min, m->luminance_max,
+                     m->white_point_chromaticity_x, m->white_point_chromaticity_y);
+}
+
+}  // namespace
+
+void Av2Muxer::warn_if_hdr_differs_from_entry(const TemporalUnit& tu, uint32_t tu_index,
+                                              uint32_t desc_idx) const {
+  const auto it = hdr_by_desc_.find(desc_idx);
+  if (it == hdr_by_desc_.end()) return;
+  const auto clli = extract_clli_info_from_tu(tu);
+  if (clli != it->second.clli) {
+    MUX_WARN("TU {}: HDR_CLL metadata differs from the 'clli' box of sample entry {}, which this "
+             "CVS shares (entry: {}; this CVS: {}). Keeping the entry's box.",
+             tu_index, desc_idx, describe(it->second.clli), describe(clli));
+  }
+  const auto mdcv = extract_mdcv_info_from_tu(tu);
+  if (mdcv != it->second.mdcv) {
+    MUX_WARN("TU {}: HDR_MDCV metadata differs from the 'mdcv' box of sample entry {}, which this "
+             "CVS shares (entry: {}; this CVS: {}). Keeping the entry's box.",
+             tu_index, desc_idx, describe(it->second.mdcv), describe(mdcv));
+  }
 }
 
 bool Av2Muxer::check_doh_lifter_supported(const OBUParser& parser) {

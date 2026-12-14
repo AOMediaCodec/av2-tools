@@ -41,14 +41,18 @@ int main(int argc, char** argv) {
 
   std::string input;
   std::string output;
+  std::string fps_str;
   UserOptions opts;
   bool verbose = false;
 
   app.add_option("input", input, "Input AV2 bitstream (.bin, .obu, .av2)")->required();
   app.add_option("-o,--output", output, "Output MP4 file")->required();
   CLI::Option* fps_opt =
-    app.add_option("--fps", opts.frame_rate,
-                   "Frame rate override (precedence: --fps > CI timing_info > default 30)");
+    app.add_option("--fps", fps_str,
+                   "Frame rate override, decimal (29.97) or exact rational (30000/1001). "
+                   "Use the rational form for the 1001-based broadcast rates: 59.94 rounds to "
+                   "timescale 59940 and is not exactly 60000/1001. "
+                   "(precedence: --fps > CI timing_info > default 30)");
   app.add_option("--samples-per-chunk", opts.samples_per_chunk,
                  "Samples per chunk in stsc (default: 30)");
   app.add_option("--start-tu", opts.start_tu,
@@ -62,7 +66,7 @@ int main(int argc, char** argv) {
     "SHALL NOT appear in samples; the sample boundary is the TU boundary.");
   app.add_flag(
     "--inband", opts.inband_config,
-    "Use InBandAV2SampleEntry ('av2e') with InBandAV2CodecConfigurationBox ('av2c') and keep "
+    "Use InBandAV2SampleEntry ('avI2') with InBandAV2CodecConfigurationBox ('av2c') and keep "
     "configuration OBUs in-band inside samples.");
   const std::string colr_help =
     "Force CICP color metadata (per ITU-T H.273 / ISO/IEC 23091-2) into the colr/nclx box. "
@@ -79,6 +83,12 @@ int main(int argc, char** argv) {
   CLI11_PARSE(app, argc, argv);
   setup_logging(verbose);
   opts.frame_rate_explicit = (fps_opt->count() > 0);
+  if (opts.frame_rate_explicit && !parse_frame_rate(fps_str, &opts)) {
+    MUX_ERROR("--fps: cannot parse '{}'; expected a decimal (29.97) or a rational (30000/1001) "
+              "with a non-zero numerator and denominator",
+              fps_str);
+    return 1;
+  }
   if (opts.fragment_duration_ms > 0) opts.fragmented = true;
   opts.drop_temporal_delimiters = !keep_td;
   if (keep_td) {

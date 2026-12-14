@@ -81,6 +81,12 @@ struct MuxStrategy {
 struct UserOptions {
   double frame_rate = 30.0;
   bool frame_rate_explicit = false;
+  // Exact rational frame rate parsed from "--fps N/D". Zero when --fps was given in decimal
+  // form or not given at all. Needed because the broadcast rates (60000/1001, 30000/1001,
+  // 24000/1001) are not representable as a terminating decimal, so timescale = fps * 1000
+  // cannot express them.
+  uint32_t frame_rate_num = 0;
+  uint32_t frame_rate_den = 0;
   bool drop_temporal_delimiters = true;
   bool inband_config = false;
   uint32_t samples_per_chunk = 30;
@@ -94,6 +100,11 @@ struct UserOptions {
 // Accepts either a CICP profile name (see colr_info.h::supported_colr_profile_names())
 // or a raw 'cp:tc:mc:fr' tuple per ITU-T H.273.
 std::optional<ColrInfo> parse_colr_override(const std::string& spec);
+
+// Parses the --fps argument into opts. Accepts a decimal ("29.97") or an exact rational
+// ("30000/1001"). On the rational form, sets frame_rate_num/frame_rate_den so the timescale
+// can carry the exact ratio. Returns false on a malformed or zero-valued spec.
+bool parse_frame_rate(const std::string& spec, UserOptions* opts);
 
 MuxStrategy determine_strategy(const OBUParser::Statistics& stats,
                                const UserOptions& user_opts);
