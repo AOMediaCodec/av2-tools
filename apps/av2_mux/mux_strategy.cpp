@@ -30,8 +30,10 @@ bool parse_u32(const std::string& s, uint32_t* out) {
   if (!std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) {
     return false;
   }
-  const unsigned long long v = std::stoull(s);
-  if (v > 0xFFFFFFFFull) return false;
+  // At most ten digits and no sign, so the value cannot exceed 9999999999 and stoll is wide
+  // enough; the digit check above has already ruled out everything it would throw on.
+  const long long v = std::stoll(s);
+  if (v > 0xFFFFFFFFll) return false;
   *out = static_cast<uint32_t>(v);
   return true;
 }
