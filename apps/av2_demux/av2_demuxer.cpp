@@ -27,19 +27,13 @@ namespace {
 
 constexpr uint32_t kSampleEntryTypeAv02 = MP4_FOUR_CHAR_CODE('a', 'v', '0', '2');
 constexpr uint32_t kSampleEntryTypeAvI2 = MP4_FOUR_CHAR_CODE('a', 'v', 'I', '2');
-// Superseded 4CCs written by earlier builds of this tool, still accepted on read.
-constexpr uint32_t kSampleEntryTypeAv2E = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'E');
-constexpr uint32_t kSampleEntryTypeAv2e = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'e');
 
 // True when the sample entry carries its configuration OBUs in-band (samples) rather than
 // out-of-band in an 'av2C' box.
-constexpr bool is_inband_entry(uint32_t t) {
-  return t == kSampleEntryTypeAvI2 || t == kSampleEntryTypeAv2e;
-}
+constexpr bool is_inband_entry(uint32_t t) { return t == kSampleEntryTypeAvI2; }
 
-constexpr bool is_av2_entry(uint32_t t) {
-  return t == kSampleEntryTypeAv02 || t == kSampleEntryTypeAv2E || is_inband_entry(t);
-}
+constexpr bool is_av2_entry(uint32_t t) { return t == kSampleEntryTypeAv02 || is_inband_entry(t); }
+
 constexpr uint32_t kAtomTypeAv2C = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'C');
 constexpr uint32_t kAtomTypeAv2c = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'c');
 
@@ -122,7 +116,7 @@ bool sample_has_rap_frame(const std::vector<AnnexBObuSlice>& obus) {
   return false;
 }
 
-// Find the first track whose sample entry type is an AV2 one (current or superseded).
+// Find the first track whose sample entry type is 'av02' or 'avI2'.
 uint32_t find_av2_track(MP4Movie movie, uint32_t* out_track_count, uint32_t* out_entry_type) {
   uint32_t count = 0;
   if (MP4GetMovieTrackCount(movie, &count) != MP4NoErr) return 0;

@@ -114,46 +114,63 @@ std::optional<ColrInfo> extract_colr_info_impl(const Range& obus) {
   return std::nullopt;
 }
 
-// Every non-cancelled metadata unit of the given type, in bitstream order, from both
-// OBU_METADATA_SHORT and OBU_METADATA_GROUP. Callers take the first one.
-std::vector<const MetadataUnit*> hdr_units(const OBUParser& parser, MetadataType want) {
-  std::vector<const MetadataUnit*> out;
-  for (const auto& obu : parser.obus()) {
-    if (const auto* m = dynamic_cast<const MetadataOBU*>(obu.get())) {
-      const MetadataUnit& u = m->get_metadata_unit();
-      if (!u.is_cancelled() && u.get_metadata_type() == want) out.push_back(&u);
-    } else if (const auto* g = dynamic_cast<const MetadataGroupOBU*>(obu.get())) {
-      for (const MetadataUnit& u : g->get_units()) {
-        if (!u.is_cancelled() && u.get_metadata_type() == want) out.push_back(&u);
-      }
+// The HDR metadata unit of the given type that is in effect at the end of the given range, or
+// nullptr if none is. Both OBU_METADATA_SHORT and OBU_METADATA_GROUP are searched, in
+// bitstream order, and a later unit of the same type supersedes an earlier one — including a
+// cancelling unit, which clears it.
+template <typename Range>
+const MetadataUnit* effective_hdr_unit(const Range& obus, MetadataType want) {
+  const MetadataUnit* active = nullptr;
+  auto consider = [&](const MetadataUnit& u) {
+    if (u.get_metadata_type() != want) return;
+    active = u.is_cancelled() ? nullptr : &u;
+  };
+  for (const auto& item : obus) {
+    const BaseOBU* obu = as_raw(item);
+    if (const auto* m = dynamic_cast<const MetadataOBU*>(obu)) {
+      consider(m->get_metadata_unit());
+    } else if (const auto* g = dynamic_cast<const MetadataGroupOBU*>(obu)) {
+      for (const MetadataUnit& u : g->get_units()) consider(u);
     }
   }
-  return out;
+  return active;
+}
+
+std::optional<ClliInfo> clli_from(const MetadataUnit* u) {
+  if (!u) return std::nullopt;
+  return ClliInfo{u->get_max_cll(), u->get_max_fall()};
+}
+
+std::optional<MdcvInfo> mdcv_from(const MetadataUnit* u) {
+  if (!u) return std::nullopt;
+  MdcvInfo m{};
+  for (int i = 0; i < 3; i++) {
+    m.primary_chromaticity_x[i] = u->get_primary_chromaticity_x(i);
+    m.primary_chromaticity_y[i] = u->get_primary_chromaticity_y(i);
+  }
+  m.white_point_chromaticity_x = u->get_white_point_chromaticity_x();
+  m.white_point_chromaticity_y = u->get_white_point_chromaticity_y();
+  m.luminance_max = u->get_luminance_max();
+  m.luminance_min = u->get_luminance_min();
+  return m;
 }
 
 }  // namespace
 
 std::optional<ClliInfo> extract_clli_info(const OBUParser& parser) {
-  for (const MetadataUnit* u : hdr_units(parser, MetadataType::HDR_CLL)) {
-    return ClliInfo{u->get_max_cll(), u->get_max_fall()};
-  }
-  return std::nullopt;
+  return clli_from(effective_hdr_unit(parser.obus(), MetadataType::HDR_CLL));
 }
 
 std::optional<MdcvInfo> extract_mdcv_info(const OBUParser& parser) {
-  for (const MetadataUnit* u : hdr_units(parser, MetadataType::HDR_MDCV)) {
-    MdcvInfo m{};
-    for (int i = 0; i < 3; i++) {
-      m.primary_chromaticity_x[i] = u->get_primary_chromaticity_x(i);
-      m.primary_chromaticity_y[i] = u->get_primary_chromaticity_y(i);
-    }
-    m.white_point_chromaticity_x = u->get_white_point_chromaticity_x();
-    m.white_point_chromaticity_y = u->get_white_point_chromaticity_y();
-    m.luminance_max = u->get_luminance_max();
-    m.luminance_min = u->get_luminance_min();
-    return m;
-  }
-  return std::nullopt;
+  return mdcv_from(effective_hdr_unit(parser.obus(), MetadataType::HDR_MDCV));
+}
+
+std::optional<ClliInfo> extract_clli_info_from_tu(const TemporalUnit& tu) {
+  return clli_from(effective_hdr_unit(tu.obus(), MetadataType::HDR_CLL));
+}
+
+std::optional<MdcvInfo> extract_mdcv_info_from_tu(const TemporalUnit& tu) {
+  return mdcv_from(effective_hdr_unit(tu.obus(), MetadataType::HDR_MDCV));
 }
 
 std::optional<ColrInfo> extract_colr_info(const OBUParser& parser) {

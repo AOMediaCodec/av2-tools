@@ -54,9 +54,36 @@ struct MdcvInfo {
   uint32_t luminance_min;
 };
 
-// First non-cancelled HDR_CLL / HDR_MDCV metadata unit in the stream, or nullopt if absent.
+inline bool operator==(const ClliInfo& a, const ClliInfo& b) {
+  return a.max_content_light_level == b.max_content_light_level &&
+         a.max_pic_average_light_level == b.max_pic_average_light_level;
+}
+
+inline bool operator!=(const ClliInfo& a, const ClliInfo& b) { return !(a == b); }
+
+inline bool operator==(const MdcvInfo& a, const MdcvInfo& b) {
+  for (int i = 0; i < 3; i++) {
+    if (a.primary_chromaticity_x[i] != b.primary_chromaticity_x[i] ||
+        a.primary_chromaticity_y[i] != b.primary_chromaticity_y[i]) {
+      return false;
+    }
+  }
+  return a.white_point_chromaticity_x == b.white_point_chromaticity_x &&
+         a.white_point_chromaticity_y == b.white_point_chromaticity_y &&
+         a.luminance_max == b.luminance_max && a.luminance_min == b.luminance_min;
+}
+
+inline bool operator!=(const MdcvInfo& a, const MdcvInfo& b) { return !(a == b); }
+
+// The HDR_CLL / HDR_MDCV unit in effect at the end of the stream, or nullopt if none is. A
+// later unit of the same type supersedes an earlier one, and a cancelling unit clears it.
 std::optional<ClliInfo> extract_clli_info(const OBUParser& parser);
 std::optional<MdcvInfo> extract_mdcv_info(const OBUParser& parser);
+
+// Same, scoped to a single TU's OBUs. Used at a CVS boundary, where the metadata belongs to
+// that CVS rather than to whatever the file happened to carry first.
+std::optional<ClliInfo> extract_clli_info_from_tu(const TemporalUnit& tu);
+std::optional<MdcvInfo> extract_mdcv_info_from_tu(const TemporalUnit& tu);
 
 // Resolves a CICP profile name (e.g. "bt709") to its ColrInfo. nullopt for unknown names
 std::optional<ColrInfo> colr_profile_by_name(const std::string& name);

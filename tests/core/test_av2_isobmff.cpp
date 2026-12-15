@@ -10,13 +10,16 @@
  */
 
 #include <gtest/gtest.h>
+#include <spdlog/sinks/ostream_sink.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -32,6 +35,7 @@
 #include "av2_muxer.h"
 #include "colr_info.h"
 #include "frame_header_helpers.h"
+#include "mux_log.h"
 #include "mux_strategy.h"
 
 namespace av2_obu {
@@ -1401,6 +1405,193 @@ TEST(AV2ISOBMFFTest, ParseFrameRate) {
     UserOptions u;
     EXPECT_FALSE(parse_frame_rate(bad, &u)) << "'" << bad << "'";
   }
+}
+
+// Two out-of-band CVSs (different frame sizes give two sample entries), each starting with its own
+// optional extra OBUs after the sequence header.
+std::vector<uint8_t> make_two_cvs_stream(const std::vector<std::vector<uint8_t>>& cvs0_extra,
+                                         const std::vector<std::vector<uint8_t>>& cvs1_extra) {
+  std::vector<uint8_t> stream;
+  auto append = [&](const std::vector<uint8_t>& b) {
+    stream.insert(stream.end(), b.begin(), b.end());
+  };
+  append(make_td_obu());
+  append(make_seq_header_obu(0, 0, 1, 0, CHROMA_FORMAT_420, 1, 176, 144));
+  for (const auto& o : cvs0_extra) append(o);
+  append(make_clk_obu(0, 0));
+  append(make_td_obu());
+  append(make_seq_header_obu(0, 0, 1, 0, CHROMA_FORMAT_420, 1, 160, 120));
+  for (const auto& o : cvs1_extra) append(o);
+  append(make_clk_obu(0, 0));
+  return stream;
+}
+
+// Payloads of every box with the given type, in file order
+std::vector<std::vector<uint8_t>> all_box_payloads(const std::vector<uint8_t>& mp4,
+                                                   const char* fourcc, size_t len) {
+  std::vector<std::vector<uint8_t>> out;
+  for (const size_t pos : find_all_fourcc(mp4, fourcc)) {
+    if (pos + 4 + len > mp4.size()) continue;
+    out.emplace_back(mp4.begin() + pos + 4, mp4.begin() + pos + 4 + len);
+  }
+  return out;
+}
+
+TEST(AV2ISOBMFFTest, ClliIsScopedToEachCvs) {
+  const auto cll0 = be16_bytes({1000, 400});
+  const auto cll1 = be16_bytes({4000, 900});
+  UserOptions opts;
+  opts.frame_rate = 30.0;
+  const auto mp4 = mux_stream_to_mp4(
+    make_two_cvs_stream({make_metadata_short_unit_obu(1, cll0)},
+                        {make_metadata_short_unit_obu(1, cll1)}),
+    "test_clli_two_cvs", opts, nullptr);
+  const auto boxes = all_box_payloads(mp4, "clli", 4);
+  ASSERT_EQ(boxes.size(), 2u);
+  EXPECT_EQ(boxes[0], cll0);
+  EXPECT_EQ(boxes[1], cll1);
+}
+
+// clli/mdcv are optional: a CVS that carries none must not inherit the previous CVS's values
+TEST(AV2ISOBMFFTest, CvsWithoutHdrMetadataDoesNotInheritEarlierCvs) {
+  UserOptions opts;
+  opts.frame_rate = 30.0;
+  const auto mp4 = mux_stream_to_mp4(
+    make_two_cvs_stream({make_metadata_short_unit_obu(1, be16_bytes({1000, 400}))}, {}),
+    "test_clli_no_inherit", opts, nullptr);
+  EXPECT_EQ(all_box_payloads(mp4, "clli", 4).size(), 1u);
+}
+
+// A cancelling unit (muh_cancel_flag = 1, no payload) clears the metadata for its CVS
+TEST(AV2ISOBMFFTest, CancelClearsClliForItsCvs) {
+  const std::vector<uint8_t> cancel_clli = wrap_annexb_obu(OBUType::METADATA, {0x08, 1, 0x80});
+  UserOptions opts;
+  opts.frame_rate = 30.0;
+  const auto mp4 = mux_stream_to_mp4(
+    make_two_cvs_stream({make_metadata_short_unit_obu(1, be16_bytes({1000, 400}))},
+                        {cancel_clli}),
+    "test_clli_cancel", opts, nullptr);
+  EXPECT_EQ(all_box_payloads(mp4, "clli", 4).size(), 1u);
+}
+
+// The same coded video sequence twice in a row: two CLKs with identical configuration OBUs.
+// Every CLK starts a new CVS, but the configuration did not change, so there must be a single
+// sample entry and two sync samples.
+void check_repeated_clk_identical_config(bool inband, const std::string& stem) {
+  const auto one = make_two_tu_stream({});
+  std::vector<uint8_t> stream = one;
+  stream.insert(stream.end(), one.begin(), one.end());
+
+  UserOptions opts;
+  opts.frame_rate = 30.0;
+  opts.inband_config = inband;
+  const auto mp4 = mux_stream_to_mp4(stream, stem, opts, nullptr);
+  ASSERT_FALSE(mp4.empty());
+
+  const auto stsd = find_all_fourcc(mp4, "stsd");
+  ASSERT_EQ(stsd.size(), 1u);
+  EXPECT_EQ(be32(mp4, stsd[0] + 4 + 4), 1u) << "sample entries";
+  EXPECT_EQ(first_sample_entry_type(mp4), inband ? "avI2" : "av02");
+
+  const auto stsz = find_all_fourcc(mp4, "stsz");
+  ASSERT_EQ(stsz.size(), 1u);
+  EXPECT_EQ(be32(mp4, stsz[0] + 4 + 8), 4u) << "samples";
+
+  // Sync samples (1-based): the two TUs that start with a CLK
+  const auto stss = find_all_fourcc(mp4, "stss");
+  ASSERT_EQ(stss.size(), 1u);
+  ASSERT_EQ(be32(mp4, stss[0] + 4 + 4), 2u) << "sync samples";
+  EXPECT_EQ(be32(mp4, stss[0] + 4 + 8), 1u);
+  EXPECT_EQ(be32(mp4, stss[0] + 4 + 12), 3u);
+
+  // Demuxing restores four temporal units, two of them random access points
+  const std::string mp4_path = stem + "_rt.mp4";
+  const std::string out_obu = stem + "_rt.obu";
+  {
+    std::ofstream ofs(mp4_path, std::ios::binary);
+    ofs.write(reinterpret_cast<const char*>(mp4.data()), static_cast<std::streamsize>(mp4.size()));
+  }
+  ASSERT_TRUE(Av2Demuxer().demux(mp4_path, out_obu));
+  OBUParser demuxed;
+  ASSERT_TRUE(demuxed.parse_file(out_obu));
+  ASSERT_EQ(demuxed.temporal_units().size(), 4u);
+  EXPECT_TRUE(demuxed.temporal_units()[0].is_sync_sample());
+  EXPECT_FALSE(demuxed.temporal_units()[1].is_sync_sample());
+  EXPECT_TRUE(demuxed.temporal_units()[2].is_sync_sample());
+  EXPECT_FALSE(demuxed.temporal_units()[3].is_sync_sample());
+  std::remove(mp4_path.c_str());
+  std::remove(out_obu.c_str());
+}
+
+TEST(AV2ISOBMFFTest, RepeatedClkWithIdenticalConfigKeepsOneSampleEntryOutOfBand) {
+  check_repeated_clk_identical_config(false, "test_repeated_clk_oob");
+}
+
+TEST(AV2ISOBMFFTest, RepeatedClkWithIdenticalConfigKeepsOneSampleEntryInBand) {
+  check_repeated_clk_identical_config(true, "test_repeated_clk_inband");
+}
+
+// Everything the muxer logged while running fn
+template <typename Fn>
+std::string capture_mux_log(Fn fn) {
+  std::ostringstream oss;
+  auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(oss);
+  mux_log().sinks().push_back(sink);
+  fn();
+  mux_log().sinks().pop_back();
+  return oss.str();
+}
+
+size_t count_occurrences(const std::string& s, const std::string& needle) {
+  size_t n = 0;
+  for (size_t p = s.find(needle); p != std::string::npos; p = s.find(needle, p + 1)) ++n;
+  return n;
+}
+
+// Same configuration in both CVSs (so one sample entry), but different clli. The muxer keeps the
+// single entry and its first clli box, and warns about the mismatch.
+void check_differing_clli_warns(bool inband, const std::string& stem) {
+  const auto cll0 = be16_bytes({1000, 400});
+  const auto cll1 = be16_bytes({4000, 900});
+  std::vector<uint8_t> stream = make_two_tu_stream({make_metadata_short_unit_obu(1, cll0)});
+  const auto second = make_two_tu_stream({make_metadata_short_unit_obu(1, cll1)});
+  stream.insert(stream.end(), second.begin(), second.end());
+
+  UserOptions opts;
+  opts.frame_rate = 30.0;
+  opts.inband_config = inband;
+  std::vector<uint8_t> mp4;
+  const std::string log =
+    capture_mux_log([&] { mp4 = mux_stream_to_mp4(stream, stem, opts, nullptr); });
+
+  const auto stsd = find_all_fourcc(mp4, "stsd");
+  ASSERT_EQ(stsd.size(), 1u);
+  EXPECT_EQ(be32(mp4, stsd[0] + 4 + 4), 1u) << "sample entries";
+  const auto boxes = all_box_payloads(mp4, "clli", 4);
+  ASSERT_EQ(boxes.size(), 1u);
+  EXPECT_EQ(boxes[0], cll0);  // the entry describes the first CVS
+  EXPECT_EQ(count_occurrences(log, "HDR_CLL metadata differs"), 1u) << log;
+  EXPECT_EQ(count_occurrences(log, "HDR_MDCV metadata differs"), 0u) << log;
+}
+
+TEST(AV2ISOBMFFTest, DifferingClliInSharedSampleEntryWarnsOutOfBand) {
+  check_differing_clli_warns(false, "test_clli_differs_oob");
+}
+
+TEST(AV2ISOBMFFTest, DifferingClliInSharedSampleEntryWarnsInBand) {
+  check_differing_clli_warns(true, "test_clli_differs_inband");
+}
+
+TEST(AV2ISOBMFFTest, IdenticalHdrMetadataAcrossCvsDoesNotWarn) {
+  const auto cll = be16_bytes({1000, 400});
+  std::vector<uint8_t> stream = make_two_tu_stream({make_metadata_short_unit_obu(1, cll)});
+  const auto second = make_two_tu_stream({make_metadata_short_unit_obu(1, cll)});
+  stream.insert(stream.end(), second.begin(), second.end());
+  UserOptions opts;
+  opts.frame_rate = 30.0;
+  const std::string log =
+    capture_mux_log([&] { mux_stream_to_mp4(stream, "test_clli_same", opts, nullptr); });
+  EXPECT_EQ(count_occurrences(log, "metadata differs"), 0u) << log;
 }
 
 }  // namespace
