@@ -506,10 +506,8 @@ def assert_always(R, H, fixtures):
                 bool(stts.get("all_deltas_equal")),
                 "distinct_deltas=%s entries=%s" % (
                     stts.get("distinct_deltas"), stts.get("entry_count")))
-        # av2-isobmff names the out-of-band sample entry 'av02' and the in-band one 'avI2'
-        # (PR #132, draft 9c70ad1). The third character of 'av02' is an ASCII zero and of
-        # 'avI2' an ASCII uppercase I. These superseded 'av2E'/'av2e' and the short-lived
-        # 'av2o'/'av2i'. The ftyp brand is 'av02' independently of the sample entry.
+        # The out-of-band sample entry is 'av02' and the in-band one 'avI2'. Read from
+        # stsd rather than by scanning the file, because 'av02' is also the ftyp brand.
         R.check("ALWAYS", "%s: stsd sample entry 4CC is 'av02' or 'avI2'" % tag,
                 info.get("sample_entry_4cc") in ("av02", "avI2"),
                 "sample_entry_4cc=%r" % info.get("sample_entry_4cc"))
@@ -636,7 +634,16 @@ def assert_metadata_retained(R, H, fixtures):
 
 
 def assert_metadata_conformance(R, H, fixtures):
-    """clli-conformance and mdcv-conformance: the four conformance warnings must appear."""
+    """clli-conformance and mdcv-conformance: the four conformance warnings must appear.
+
+    NOT covered here: the per-CVS scoping of clli/mdcv and the
+    "HDR_CLL metadata differs from the 'clli' box of sample entry" mismatch warning,
+    both added to av2_mux after these fixtures were written. They need a two-CVS
+    fixture whose coded video sequences carry different HDR metadata, which
+    gen_fixtures.py cannot build yet. av2_mux covers them in its own gtest
+    (check_differing_clli_warns), so this is a coverage gap in the harness, not an
+    untested behaviour.
+    """
     for fxv in fixtures:
         if fxv.get("kind") != "conformance":
             continue

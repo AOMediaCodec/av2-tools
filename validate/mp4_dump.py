@@ -44,6 +44,9 @@ CONTAINER_BOXES = {
 VISUAL_SAMPLE_ENTRY_PROLOGUE = 78  # 8 (btype/size handled) excluded; see parse
 
 # 4CCs that are known video sample entries (used only for a nicer `kind` label).
+# 'av2E' and 'av2e' are listed so that a file produced against an earlier draft still
+# dumps with a readable label. av2_demux no longer accepts them; this is a dumper, so
+# recognising a 4CC here is not a claim that the tools support it.
 KNOWN_VIDEO_ENTRIES = {"av02", "avI2", "av2E", "av2e", "av01", "avc1", "hvc1", "hev1", "vp09", "vvc1"}
 
 
