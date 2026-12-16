@@ -52,6 +52,9 @@ public:
   // and before the first add_sample() for that desc_idx.
   bool add_colr_nclx(const ColrInfo& info, uint32_t desc_idx = 1);
   bool add_pixi(const PixiBox& pixi, uint32_t desc_idx = 1);
+  // AlphaInformationBox 'alpx' (ISO/IEC 14496-12 9th ed.), integer form (is_float = 0).
+  bool add_alpx(uint8_t premultiplication_mode, uint16_t opaque_value, uint16_t transparent_value,
+                uint32_t desc_idx = 1);
   bool add_pasp(uint32_t h_spacing, uint32_t v_spacing, uint32_t desc_idx = 1);
   // HDR static metadata, carried from METADATA_TYPE_HDR_CLL / METADATA_TYPE_HDR_MDCV.
   bool add_clli(const ClliInfo& info, uint32_t desc_idx = 1);

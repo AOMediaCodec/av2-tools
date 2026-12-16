@@ -74,6 +74,10 @@ int main(int argc, char** argv) {
     "'cp:tc:mc:fr' tuple where cp=ColourPrimaries, tc=TransferCharacteristics, "
     "mc=MatrixCoefficients, fr=VideoFullRangeFlag (0=video range, 1=full range).";
   app.add_option("--colr-override", opts.colr_override, colr_help);
+  app.add_option("--alpha-mode", opts.alpha_mode,
+                 "Write an AlphaInformationBox ('alpx') after 'pixi' when the stream has an alpha "
+                 "layer: straight, premult-nonlinear or premult-linear. Default: no alpx.")
+    ->check(CLI::IsMember({"straight", "premult-nonlinear", "premult-linear"}));
   app.add_flag("--fragmented", opts.fragmented,
                "Emit fragmented MP4 (empty moov + moof/mdat fragments split at sync samples)");
   app.add_option("--fragment-duration", opts.fragment_duration_ms,

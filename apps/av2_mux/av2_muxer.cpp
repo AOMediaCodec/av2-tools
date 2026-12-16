@@ -207,6 +207,7 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
     ColrInfo colr = extracted_colr.value_or(ColrInfo{2, 2, 2, 0});
     if (!writer_.add_colr_nclx(colr, 1)) return false;
     if (!writer_.add_pixi(pixi, 1)) return false;
+    if (!add_alpha_info(parser, 1)) return false;
     if (has_pasp && !writer_.add_pasp(pasp_h, pasp_v, 1)) return false;
     // The single in-band entry describes the first CVS; later CVSs are checked against it.
     const auto& all_tus = parser.temporal_units();
@@ -428,6 +429,7 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
     }
 
     if (!writer_.add_pixi(pixi, new_desc_idx)) return false;
+    if (!add_alpha_info(parser, new_desc_idx)) return false;
     if (has_pasp && !writer_.add_pasp(pasp_h, pasp_v, new_desc_idx)) return false;
     if (!attach_hdr_static_metadata(parser, new_desc_idx, &tus[i])) return false;
 
@@ -609,6 +611,78 @@ bool Av2Muxer::assemble_sample_bytes(const TemporalUnit& tu, std::vector<uint8_t
     }
   }
   return true;
+}
+
+bool Av2Muxer::add_alpha_info(const OBUParser& parser, uint32_t desc_idx) {
+  if (strategy_.alpha_mode < 0) return true;
+
+  using XInfo = LayerConfigurationRecordOBU::XLayerInfo;
+  struct AlphaLayer {
+    uint8_t xlayer_id;
+    std::optional<uint32_t> full_range;
+  };
+  std::optional<AlphaLayer> alpha;
+
+  auto check = [&](uint8_t xid, const XInfo& xi) {
+    if (alpha) return;
+    for (const auto& el : xi.embedded_layers) {
+      if (el.layer_type == AUX_LAYER && el.auxiliary_type == ALPHA_AUX) {
+        alpha = AlphaLayer{xid, xi.color_info_present
+                                    ? std::optional<uint32_t>(xi.color_info.full_range_flag)
+                                    : std::nullopt};
+        return;
+      }
+    }
+  };
+  for (const auto& obu : parser.obus()) {
+    if (obu->type() != OBUType::LAYER_CONFIGURATION_RECORD) continue;
+    const auto* lcr = dynamic_cast<const LayerConfigurationRecordOBU*>(obu.get());
+    if (!lcr) continue;
+    if (lcr->is_global()) {
+      for (const auto& gp : lcr->global_payloads())
+        check(static_cast<uint8_t>(gp.xlayer_id), gp.xlayer_info);
+    } else {
+      check(obu->header().get_xlayer_id(), lcr->local_xlayer_info());
+    }
+  }
+  if (!alpha) {
+    MUX_ERROR("--alpha-mode given but no alpha layer (LCR auxiliary_type == ALPHA_AUX) found");
+    return false;
+  }
+
+  // Layer-specific full_range: LCR colour info, else the layer's Content Interpretation OBU.
+  std::optional<uint32_t> full_range = alpha->full_range;
+  const AV2SequenceHeader* sh = nullptr;
+  for (const auto& obu : parser.obus()) {
+    if (obu->header().get_xlayer_id() != alpha->xlayer_id) continue;
+    if (obu->type() == OBUType::SEQUENCE_HEADER && !sh) {
+      if (const auto* p = dynamic_cast<const SequenceHeaderOBU*>(obu.get())) sh = &p->sequence_header();
+    } else if (obu->type() == OBUType::CONTENT_INTERPRETATION && !full_range) {
+      if (const auto* ci = dynamic_cast<const ContentInterpretationOBU*>(obu.get()))
+        full_range = ci->full_range_flag();
+    }
+  }
+  if (!sh) {
+    MUX_ERROR("alpha layer x{} has no Sequence Header; cannot derive its bit depth",
+              alpha->xlayer_id);
+    return false;
+  }
+  if (!full_range) {
+    MUX_ERROR("alpha layer x{}: full_range flag not signalled; refusing to guess", alpha->xlayer_id);
+    return false;
+  }
+  if (*full_range == 0) {
+    MUX_ERROR("alpha layer x{} is limited range; opaque/transparent values are not derived "
+              "automatically. Not writing alpx.", alpha->xlayer_id);
+    return false;
+  }
+  const uint32_t bit_depth = sh->BitDepth;
+  if (bit_depth == 0 || bit_depth > 16) {
+    MUX_ERROR("alpha layer x{}: unsupported BitDepth {}", alpha->xlayer_id, bit_depth);
+    return false;
+  }
+  const uint16_t opaque = static_cast<uint16_t>((1u << bit_depth) - 1);
+  return writer_.add_alpx(static_cast<uint8_t>(strategy_.alpha_mode), opaque, 0, desc_idx);
 }
 
 const SequenceHeaderOBU* Av2Muxer::find_first_sequence_header(const OBUParser& parser) {

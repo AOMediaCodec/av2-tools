@@ -36,6 +36,7 @@ constexpr uint32_t kAtomTypeColr = MP4_FOUR_CHAR_CODE('c', 'o', 'l', 'r');
 constexpr uint32_t kColourTypeNclx = MP4_FOUR_CHAR_CODE('n', 'c', 'l', 'x');
 constexpr uint32_t kAtomTypePixi = MP4_FOUR_CHAR_CODE('p', 'i', 'x', 'i');
 constexpr uint32_t kAtomTypePasp = MP4_FOUR_CHAR_CODE('p', 'a', 's', 'p');
+constexpr uint32_t kAtomTypeAlpx = MP4_FOUR_CHAR_CODE('a', 'l', 'p', 'x');
 constexpr uint32_t kAtomTypeClli = MP4_FOUR_CHAR_CODE('c', 'l', 'l', 'i');
 constexpr uint32_t kAtomTypeMdcv = MP4_FOUR_CHAR_CODE('m', 'd', 'c', 'v');
 
@@ -310,6 +311,39 @@ bool Mp4Writer::add_pixi(const PixiBox& pixi, uint32_t desc_idx) {
 
   MUX_DEBUG("Attached pixi (desc_idx={}, version={}, flags=0x{:x}, num_channels={})",
             desc_idx, pixi.version, pixi.flags, pixi.channels.size());
+  return true;
+}
+
+bool Mp4Writer::add_alpx(uint8_t premultiplication_mode, uint16_t opaque_value,
+                         uint16_t transparent_value, uint32_t desc_idx) {
+  auto it = sample_entries_.find(desc_idx);
+  if (it == sample_entries_.end() || !it->second || premultiplication_mode > 2) return false;
+
+  // FullBox: version 0, flags = premultiplication_mode (is_float bit 0x4 clear), then two uint16.
+  const uint8_t payload[8] = {0, 0, 0, premultiplication_mode,
+                              static_cast<uint8_t>(opaque_value >> 8),
+                              static_cast<uint8_t>(opaque_value & 0xFF),
+                              static_cast<uint8_t>(transparent_value >> 8),
+                              static_cast<uint8_t>(transparent_value & 0xFF)};
+  MP4Handle h = make_handle(payload, sizeof(payload));
+  if (!h) {
+    MUX_ERROR("MP4NewHandle(alpx payload) failed");
+    return false;
+  }
+  MP4GenericAtom atom = nullptr;
+  MP4Err err = MP4NewForeignAtom(&atom, kAtomTypeAlpx, h);
+  if (err != MP4NoErr || !atom) {
+    MUX_ERROR("MP4NewForeignAtom('alpx') failed (err={})", err);
+    MP4DisposeHandle(h);
+    return false;
+  }
+  err = ISOAddAtomToSampleDescription(it->second, atom);
+  if (err != MP4NoErr) {
+    MUX_ERROR("ISOAddAtomToSampleDescription('alpx') failed (err={})", err);
+    return false;
+  }
+  MUX_DEBUG("Attached alpx (desc_idx={}, mode={}, opaque={}, transparent={})", desc_idx,
+            premultiplication_mode, opaque_value, transparent_value);
   return true;
 }
 

@@ -59,6 +59,10 @@ struct MuxStrategy {
   // If set, overrides any CI/LCR/OPS color metadata from the bitstream.
   std::optional<ColrInfo> colr_override;
 
+  // ISOBMFF AlphaInformationBox premultiplication_mode (0 straight, 1 premultiplied non-linear,
+  // 2 premultiplied linear); -1 = do not write an alpx box.
+  int alpha_mode = -1;
+
   // Hooks for fragmented MP4 / DASH; not yet wired through.
   struct Fragmentation {
     bool enabled = false;
@@ -93,6 +97,7 @@ struct UserOptions {
   uint32_t start_tu = 0;
   uint32_t num_samples = 0;
   std::string colr_override;
+  std::string alpha_mode;  // "", "straight", "premult-nonlinear", "premult-linear"
   bool fragmented = false;
   uint32_t fragment_duration_ms = 0;
 };
