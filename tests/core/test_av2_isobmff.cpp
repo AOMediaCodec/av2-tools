@@ -284,7 +284,9 @@ std::vector<uint8_t> make_ci_obu(uint8_t xlayer_id = 0, uint8_t cp = 1, uint8_t 
 }
 
 std::vector<uint8_t> make_local_lcr_obu(uint8_t xlayer_id, uint32_t layer_type,
-                                        uint32_t aux_type = 0) {
+                                        uint32_t aux_type = 0,
+                                        uint32_t view_type = VIEW_UNSPECIFIED,
+                                        uint32_t view_id = 0) {
   BitstreamWriter bw;
   bw.write_bits(0, 3);  // lcr_global_id
   bw.write_bits(0, 3);  // lcr_local_id
@@ -307,7 +309,10 @@ std::vector<uint8_t> make_local_lcr_obu(uint8_t xlayer_id, uint32_t layer_type,
   if (layer_type == AUX_LAYER) {
     bw.write_bits(aux_type, 8);          // auxiliary_type
   }
-  bw.write_bits(VIEW_UNSPECIFIED, 8);    // view_type
+  bw.write_bits(view_type, 8);           // view_type
+  if (view_type == VIEW_EXPLICIT) {
+    bw.write_bits(view_id, 8);           // view_id
+  }
   bw.write_bit(1);                       // same_sh_max_resolution = 1
   bw.byte_align();
 
@@ -1633,6 +1638,189 @@ TEST(AV2ISOBMFFTest, OutOfBandOutputKeepsAv02AndAv2C) {
   EXPECT_EQ(first_sample_entry_type(mp4), "av02");
   EXPECT_TRUE(contains_fourcc(mp4, "av2C"));
   EXPECT_FALSE(contains_fourcc(mp4, "au2C"));
+}
+
+// ---- alpha: alpx, default-pair pixi, sync samples of multi-layer streams ----
+
+// One texture + alpha pair per view. Layers are numbered texture, alpha, texture, alpha, ...
+// alpha_bit_depth_idc: 0 = 10-bit, 1 = 8-bit. The alpha CI OBU carries the full_range flag.
+std::vector<uint8_t> make_texture_alpha_stream(uint32_t views, bool alpha_full_range,
+                                               bool with_alpha_layer = true,
+                                               uint32_t second_view_alpha_bit_depth_idc = 1) {
+  std::vector<uint8_t> stream;
+  auto append = [&](const std::vector<uint8_t>& b) {
+    stream.insert(stream.end(), b.begin(), b.end());
+  };
+  const uint32_t layers = with_alpha_layer ? views * 2 : views;
+  append(make_td_obu());
+  for (uint32_t x = 0; x < layers; ++x) {
+    const uint8_t xl = static_cast<uint8_t>(x);
+    const bool alpha = with_alpha_layer && (x % 2 == 1);
+    const uint32_t view = with_alpha_layer ? x / 2 : x;
+    const uint32_t depth_idc = (alpha && view == 1) ? second_view_alpha_bit_depth_idc : 0;
+    append(make_seq_header_obu(xl, 0, 1, 0, CHROMA_FORMAT_420, depth_idc, 176, 144));
+    append(make_local_lcr_obu(xl, alpha ? AUX_LAYER : TEXTURE_LAYER, alpha ? ALPHA_AUX : 0,
+                              VIEW_EXPLICIT, view));
+    append(make_ci_obu(xl, 1, 1, 1, alpha ? alpha_full_range : false));
+    append(make_clk_obu(xl, 0));
+  }
+  append(make_td_obu());
+  for (uint32_t x = 0; x < layers; ++x) append(make_inter_tile_group_obu(static_cast<uint8_t>(x), 1));
+  return stream;
+}
+
+bool try_mux(const std::vector<uint8_t>& stream, const std::string& stem, const UserOptions& opts,
+             std::vector<uint8_t>* mp4) {
+  const std::string in_obu = stem + ".obu";
+  const std::string out_mp4 = stem + ".mp4";
+  write_bytes_to_file(in_obu, stream);
+  OBUParser parser;
+  EXPECT_TRUE(parser.parse_file(in_obu));
+  const MuxStrategy strategy = determine_strategy(parser.get_statistics(), opts);
+  Av2Muxer muxer(in_obu, strategy);
+  const bool ok = muxer.package(parser, out_mp4);
+  if (ok && mp4) *mp4 = read_bytes_from_file(out_mp4);
+  std::remove(in_obu.c_str());
+  std::remove(out_mp4.c_str());
+  return ok;
+}
+
+UserOptions alpha_options(const std::string& mode) {
+  UserOptions opts;
+  opts.frame_rate = 30.0;
+  opts.alpha_mode = mode;
+  return opts;
+}
+
+// Payload of the first 'alpx' box plus the 4 bytes before the type (the box size)
+std::vector<uint8_t> alpx_with_size(const std::vector<uint8_t>& mp4) {
+  const auto pos = find_all_fourcc(mp4, "alpx");
+  if (pos.empty() || pos[0] < 4 || pos[0] + 12 > mp4.size()) return {};
+  return std::vector<uint8_t>(mp4.begin() + pos[0] - 4, mp4.begin() + pos[0] + 12);
+}
+
+TEST(AV2ISOBMFFTest, AlpxBoxForEachAlphaMode) {
+  const struct { const char* mode; uint8_t flags; } cases[] = {
+    {"straight", 0}, {"premult-nonlinear", 1}, {"premult-linear", 2}};
+  for (const auto& c : cases) {
+    std::vector<uint8_t> mp4;
+    ASSERT_TRUE(try_mux(make_texture_alpha_stream(1, true), "test_alpx", alpha_options(c.mode), &mp4))
+      << c.mode;
+    // size 16, 'alpx', version 0, flags = mode, opaque = 1023 (10-bit), transparent = 0
+    const std::vector<uint8_t> expected = {0, 0, 0, 16, 'a', 'l', 'p', 'x', 0, 0, 0, c.flags,
+                                           0x03, 0xFF, 0, 0};
+    EXPECT_EQ(alpx_with_size(mp4), expected) << c.mode;
+    EXPECT_EQ(find_all_fourcc(mp4, "alpx").size(), 1u);
+    // alpx follows pixi in the sample entry
+    EXPECT_LT(find_all_fourcc(mp4, "pixi")[0], find_all_fourcc(mp4, "alpx")[0]);
+  }
+}
+
+TEST(AV2ISOBMFFTest, NoAlpxWithoutAlphaModeOption) {
+  std::vector<uint8_t> mp4;
+  ASSERT_TRUE(try_mux(make_texture_alpha_stream(1, true), "test_no_alpx", alpha_options(""), &mp4));
+  EXPECT_FALSE(contains_fourcc(mp4, "alpx"));
+}
+
+TEST(AV2ISOBMFFTest, AlpxErrorsOnLimitedRangeOrMissingAlphaLayer) {
+  std::vector<uint8_t> mp4;
+  EXPECT_FALSE(try_mux(make_texture_alpha_stream(1, /*alpha_full_range=*/false), "test_alpx_lim",
+                       alpha_options("straight"), &mp4));
+  EXPECT_FALSE(try_mux(make_texture_alpha_stream(1, true, /*with_alpha_layer=*/false),
+                       "test_alpx_noalpha", alpha_options("straight"), &mp4));
+}
+
+TEST(AV2ISOBMFFTest, PixiOfTextureAlphaStream) {
+  const std::string fname = "test_pixi_alpha.obu";
+  write_bytes_to_file(fname, make_texture_alpha_stream(1, true));
+  OBUParser parser;
+  ASSERT_TRUE(parser.parse_file(fname));
+  const PixiBox pixi = PixiBox::from_parser(parser);
+  const std::vector<uint8_t> expected_idc = {2, 3, 4, 5, 0, 0};
+  ASSERT_EQ(pixi.channels.size(), expected_idc.size());
+  for (size_t i = 0; i < expected_idc.size(); ++i) {
+    EXPECT_EQ(pixi.channels[i].channel_idc, expected_idc[i]) << i;
+  }
+  std::remove(fname.c_str());
+}
+
+// Two views, each texture + alpha: pixi and alpx describe the first view only. The second view's
+// alpha is 8-bit, so alpx coming from the wrong pair would show opaque = 255.
+TEST(AV2ISOBMFFTest, DefaultPairOnlyInPixiAndAlpx) {
+  const auto stream = make_texture_alpha_stream(2, true, true, /*second_view_alpha_bit_depth_idc=*/1);
+  const std::string fname = "test_pixi_two_pairs.obu";
+  write_bytes_to_file(fname, stream);
+  OBUParser parser;
+  ASSERT_TRUE(parser.parse_file(fname));
+  const PixiBox pixi = PixiBox::from_parser(parser);
+  const std::vector<uint8_t> expected_idc = {2, 3, 4, 5, 0, 0};
+  ASSERT_EQ(pixi.channels.size(), expected_idc.size());
+  for (size_t i = 0; i < expected_idc.size(); ++i) {
+    EXPECT_EQ(pixi.channels[i].channel_idc, expected_idc[i]) << i;
+  }
+  std::remove(fname.c_str());
+
+  std::vector<uint8_t> mp4;
+  ASSERT_TRUE(try_mux(stream, "test_alpx_two_pairs", alpha_options("premult-linear"), &mp4));
+  const auto alpx = alpx_with_size(mp4);
+  ASSERT_EQ(alpx.size(), 16u);
+  EXPECT_EQ(alpx[12], 0x03);
+  EXPECT_EQ(alpx[13], 0xFF);
+}
+
+// MSDO with two layers: a TU whose CLK is present in only one layer is not a sync sample.
+TEST(AV2ISOBMFFTest, PartialClkTuIsNotSyncSample) {
+  std::vector<uint8_t> stream;
+  auto append = [&](const std::vector<uint8_t>& b) {
+    stream.insert(stream.end(), b.begin(), b.end());
+  };
+  append(make_td_obu());
+  append(make_msdo_obu(2, 0, 1, 0));
+  append(make_seq_header_obu(0, 0, 1, 0, CHROMA_FORMAT_420, 1, 176, 144));
+  append(make_seq_header_obu(1, 0, 1, 0, CHROMA_FORMAT_420, 1, 176, 144));
+  append(make_clk_obu(0, 0));
+  append(make_clk_obu(1, 0));
+  append(make_td_obu());  // TU 1: CLK in layer 1 only (layer 0 absent)
+  append(make_clk_obu(1, 1));
+  append(make_td_obu());  // TU 2: no CLK
+  append(make_inter_tile_group_obu(0, 2));
+  append(make_inter_tile_group_obu(1, 2));
+  append(make_td_obu());  // TU 3: CLK in both layers (same configuration OBUs again)
+  append(make_msdo_obu(2, 0, 1, 0));
+  append(make_seq_header_obu(0, 0, 1, 0, CHROMA_FORMAT_420, 1, 176, 144));
+  append(make_seq_header_obu(1, 0, 1, 0, CHROMA_FORMAT_420, 1, 176, 144));
+  append(make_clk_obu(0, 3));
+  append(make_clk_obu(1, 3));
+
+  const std::string in_obu = "test_partial_clk.obu";
+  write_bytes_to_file(in_obu, stream);
+  OBUParser parser;
+  ASSERT_TRUE(parser.parse_file(in_obu));
+  UserOptions opts;
+  opts.frame_rate = 30.0;
+  const MuxStrategy strategy = determine_strategy(parser.get_statistics(), opts);
+  std::string log;
+  std::vector<uint8_t> mp4;
+  log = capture_mux_log([&] {
+    Av2Muxer muxer(in_obu, strategy);
+    ASSERT_TRUE(muxer.package(parser, "test_partial_clk.mp4"));
+  });
+  mp4 = read_bytes_from_file("test_partial_clk.mp4");
+  std::remove(in_obu.c_str());
+  std::remove("test_partial_clk.mp4");
+
+  const auto pos = find_all_fourcc(mp4, "stss");
+  ASSERT_EQ(pos.size(), 1u);
+  const size_t p = pos[0] + 4 + 4;  // skip type, version/flags
+  ASSERT_LT(p + 12, mp4.size());
+  auto be32 = [&](size_t o) {
+    return (uint32_t(mp4[o]) << 24) | (uint32_t(mp4[o + 1]) << 16) | (uint32_t(mp4[o + 2]) << 8) |
+           uint32_t(mp4[o + 3]);
+  };
+  ASSERT_EQ(be32(p), 2u);       // entry_count: samples 1 and 4
+  EXPECT_EQ(be32(p + 4), 1u);
+  EXPECT_EQ(be32(p + 8), 4u);
+  EXPECT_NE(log.find("not every layer"), std::string::npos) << log;
 }
 
 }  // namespace

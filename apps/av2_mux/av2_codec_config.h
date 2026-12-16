@@ -13,6 +13,8 @@
 
 #include <cstdint>
 #include <fstream>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -120,6 +122,26 @@ struct PixiBox {
   static bool parse_payload(const uint8_t* data, size_t size, PixiBox& out);
   static PixiBox from_parser(const OBUParser& parser);
 };
+
+// Layers listed by the LCR OBUs, keyed by (xlayer_id, mlayer_id).
+struct LcrLayerInfo {
+  uint32_t layer_type = 0;
+  uint32_t auxiliary_type = 0;
+  uint32_t view_type = 0;
+  uint32_t view_id = 0;
+  uint32_t atlas_segment_id = 0;
+};
+using LayerKey = std::pair<uint8_t, uint8_t>;
+std::map<LayerKey, LcrLayerInfo> collect_lcr_layers(const OBUParser& parser);
+
+// The default texture + alpha pair: the TEXTURE_LAYER with the smallest (xlayer_id, mlayer_id)
+// and the ALPHA_AUX layers with the same view_type, view_id and atlas segment id.
+struct DefaultPair {
+  std::optional<LayerKey> texture;
+  std::vector<LayerKey> alpha;
+  size_t texture_count = 0;  // texture layers in the LCRs
+};
+DefaultPair select_default_pair(const std::map<LayerKey, LcrLayerInfo>& layers);
 
 // Builds the RFC 6381 Codecs parameter string per av2-isobmff #codecsparam.
 std::string build_codecs_string(const std::string& sample_entry_4cc,

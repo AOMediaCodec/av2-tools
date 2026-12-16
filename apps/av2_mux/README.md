@@ -28,6 +28,9 @@ This fetches MPEG's libisomedia reference implementation automatically.
 # In-band configuration: sample entry 'au02' with an 'au2C' box, config OBUs stay in the samples
 ./av2_mux input.obu -o output.mp4 --inband
 
+# Texture + alpha: signal premultiplied alpha (linear light) with an 'alpx' box
+./av2_mux input.obu -o output.mp4 --alpha-mode premult-linear
+
 # Control samples-per-chunk in stsc
 ./av2_mux input.obu -o output.mp4 --samples-per-chunk 60
 
@@ -36,3 +39,27 @@ This fetches MPEG's libisomedia reference implementation automatically.
 ```
 
 See `--help` for the full flag list.
+
+## Alpha (`--alpha-mode`)
+
+`--alpha-mode <straight|premult-nonlinear|premult-linear>` writes an AlphaInformationBox
+(`alpx`, ISO/IEC 14496-12 9th edition) as a direct child of every sample entry, right after
+`pixi`. The box is 16 bytes: FullBox version 0, flags = premultiplication mode (0 straight,
+1 premultiplied in non-linear RGB, 2 premultiplied in linear light, `is_float` clear), then
+`opaque_value` and `transparent_value` as 16-bit integers. Without the option no `alpx` is written.
+
+- The alpha layer is the `ALPHA_AUX` layer of the default pair, i.e. the one with the same
+  `view_type`, `view_id` and atlas segment id as the texture layer with the smallest
+  (xlayer, mlayer). `pixi` also describes only this default pair when the stream has more than
+  one texture layer; the other layers stay in `av2C` and in the samples.
+- `opaque_value` = (1 << BitDepth) - 1 of the alpha layer's sequence header, `transparent_value` = 0.
+  This assumes full-range alpha.
+- The mode cannot be read from the bitstream yet, so the option is currently the only source.
+  Once the AV2 alpha information metadata is defined it should be derived from that metadata
+  and the option should only override it.
+
+`av2_mux` exits with an error and writes no file when `--alpha-mode` is given and
+- the stream has no alpha layer in the default pair, or
+- the alpha layer is limited range, or its range is not signalled (in the LCR colour info or the
+  layer's Content Interpretation OBU), or
+- the alpha layer has no sequence header.

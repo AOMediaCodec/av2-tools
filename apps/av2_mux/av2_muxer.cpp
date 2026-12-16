@@ -659,22 +659,25 @@ void Av2Muxer::compute_sync_flags(const OBUParser& parser) {
 bool Av2Muxer::add_alpha_info(const OBUParser& parser, uint32_t desc_idx) {
   if (strategy_.alpha_mode < 0) return true;
 
-  using XInfo = LayerConfigurationRecordOBU::XLayerInfo;
+  // The alpha layer of the default pair (same view and atlas segment as the default texture layer).
+  const DefaultPair dp = select_default_pair(collect_lcr_layers(parser));
+  if (dp.alpha.empty()) {
+    MUX_ERROR("--alpha-mode given but the default texture layer has no alpha layer "
+              "(LCR auxiliary_type == ALPHA_AUX with the same view and atlas segment)");
+    return false;
+  }
+  if (dp.alpha.size() > 1) {
+    MUX_WARN("{} alpha layers in the default pair; alpx describes x{}", dp.alpha.size(),
+             dp.alpha.front().first);
+  }
   struct AlphaLayer {
     uint8_t xlayer_id;
     std::optional<uint32_t> full_range;
   };
-  std::optional<AlphaLayer> alpha;
-
-  auto check = [&](uint8_t xid, const XInfo& xi) {
-    if (alpha) return;
-    for (const auto& el : xi.embedded_layers) {
-      if (el.layer_type == AUX_LAYER && el.auxiliary_type == ALPHA_AUX) {
-        alpha = AlphaLayer{xid, xi.color_info_present
-                                    ? std::optional<uint32_t>(xi.color_info.full_range_flag)
-                                    : std::nullopt};
-        return;
-      }
+  AlphaLayer alpha_layer{dp.alpha.front().first, std::nullopt};
+  auto find_color = [&](uint8_t xid, const LayerConfigurationRecordOBU::XLayerInfo& xi) {
+    if (xid == alpha_layer.xlayer_id && xi.color_info_present && !alpha_layer.full_range) {
+      alpha_layer.full_range = xi.color_info.full_range_flag;
     }
   };
   for (const auto& obu : parser.obus()) {
@@ -683,15 +686,12 @@ bool Av2Muxer::add_alpha_info(const OBUParser& parser, uint32_t desc_idx) {
     if (!lcr) continue;
     if (lcr->is_global()) {
       for (const auto& gp : lcr->global_payloads())
-        check(static_cast<uint8_t>(gp.xlayer_id), gp.xlayer_info);
+        find_color(static_cast<uint8_t>(gp.xlayer_id), gp.xlayer_info);
     } else {
-      check(obu->header().get_xlayer_id(), lcr->local_xlayer_info());
+      find_color(obu->header().get_xlayer_id(), lcr->local_xlayer_info());
     }
   }
-  if (!alpha) {
-    MUX_ERROR("--alpha-mode given but no alpha layer (LCR auxiliary_type == ALPHA_AUX) found");
-    return false;
-  }
+  const std::optional<AlphaLayer> alpha = alpha_layer;
 
   // Layer-specific full_range: LCR colour info, else the layer's Content Interpretation OBU.
   std::optional<uint32_t> full_range = alpha->full_range;
