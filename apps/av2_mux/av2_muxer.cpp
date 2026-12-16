@@ -45,6 +45,7 @@ bool Av2Muxer::package(const OBUParser& parser, const std::string& output_path) 
     return false;
   }
 
+  compute_sync_flags(parser);
   if (!setup_video_track(parser)) return false;
 
   const auto& tus = parser.temporal_units();
@@ -52,7 +53,7 @@ bool Av2Muxer::package(const OBUParser& parser, const std::string& output_path) 
     MUX_ERROR("--start-tu {} out of range (have {} TUs)", strategy_.start_tu, tus.size());
     return false;
   }
-  if (strategy_.start_tu > 0 && !tus[strategy_.start_tu].is_sync_sample()) {
+  if (strategy_.start_tu > 0 && !is_sync(strategy_.start_tu)) {
     MUX_WARN("--start-tu {} is not a sync sample; output may not be cleanly decodable",
              strategy_.start_tu);
   }
@@ -100,7 +101,7 @@ bool Av2Muxer::package(const OBUParser& parser, const std::string& output_path) 
       return false;
     }
     ++num_samples;
-    if (tus[i].is_sync_sample()) ++sync_samples;
+    if (is_sync(i)) ++sync_samples;
   }
 
   if (!writer_.finalize(output_path)) return false;
@@ -212,13 +213,13 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
     // The single in-band entry describes the first CVS; later CVSs are checked against it.
     const auto& all_tus = parser.temporal_units();
     uint32_t first_sync = 0;
-    while (first_sync < all_tus.size() && !all_tus[first_sync].is_sync_sample()) ++first_sync;
+    while (first_sync < all_tus.size() && !is_sync(first_sync)) ++first_sync;
     if (!attach_hdr_static_metadata(parser, 1,
                                     first_sync < all_tus.size() ? &all_tus[first_sync] : nullptr)) {
       return false;
     }
     for (uint32_t i = first_sync + 1; i < all_tus.size(); ++i) {
-      if (all_tus[i].is_sync_sample()) warn_if_hdr_differs_from_entry(all_tus[i], i, 1);
+      if (is_sync(i)) warn_if_hdr_differs_from_entry(all_tus[i], i, 1);
     }
     last_colr_ = colr;
     return true;
@@ -349,7 +350,7 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
   }
 
   for (uint32_t i = 0; i < tus.size(); ++i) {
-    if (!tus[i].is_sync_sample()) {
+    if (!is_sync(i)) {
       tu_desc_idx_[i] = active_desc_idx;
       continue;
     }
@@ -547,7 +548,7 @@ bool Av2Muxer::write_tu(const TemporalUnit& tu, uint32_t tu_index, int32_t compo
   std::vector<uint8_t> bytes;
   if (!assemble_sample_bytes(tu, bytes)) return false;
   uint32_t desc_idx = tu_desc_idx_[tu_index];
-  return writer_.add_sample(bytes, strategy_.default_sample_duration, tu.is_sync_sample(),
+  return writer_.add_sample(bytes, strategy_.default_sample_duration, is_sync(tu_index),
                             composition_offset, desc_idx);
 }
 
@@ -564,7 +565,7 @@ std::vector<int32_t> Av2Muxer::compute_composition_offsets(
     int32_t off = 0;
     int64_t output_doh = -1;
 
-    if (tus[i].is_sync_sample() && i > start) {
+    if (is_sync(i) && i > start) {
       if (const SequenceHeaderOBU* cvs_sh = find_sh_in_tu(tus[i], base_xlayer_id_)) {
         doh_lifter_->set_order_hint_bits(cvs_sh->sequence_header().inter_config.OrderHintBits);
         sh = &cvs_sh->sequence_header();
@@ -617,6 +618,44 @@ bool Av2Muxer::assemble_sample_bytes(const TemporalUnit& tu, std::vector<uint8_t
 // and parsed, derive premultiplication mode and opaque/transparent values from that metadata and
 // let --alpha-mode (and possible value options) only force or override them. Until then the CLI
 // option is the only source of the premultiplication mode.
+// A TU is a sync sample only if every extended layer of the active configuration (sub_xlayer_ids
+// of the latest MSDO, else xlayers of the latest global LCR) has a coded frame in the TU and each
+// layer present starts with a CLK (TemporalUnit::is_sync_sample). Without MSDO/global LCR the
+// layers present in the TU define the set.
+void Av2Muxer::compute_sync_flags(const OBUParser& parser) {
+  std::set<uint8_t> required;
+  const auto& tus = parser.temporal_units();
+  sync_flags_.assign(tus.size(), false);
+  for (size_t i = 0; i < tus.size(); ++i) {
+    std::set<uint8_t> present;
+    for (const BaseOBU* p : tus[i]) {
+      if (p->type() == OBUType::MSDO) {
+        if (const auto* msdo = dynamic_cast<const MSDOOBU*>(p)) {
+          required.clear();
+          for (const auto& s : msdo->streams()) required.insert(static_cast<uint8_t>(s.sub_xlayer_id));
+        }
+      } else if (p->type() == OBUType::LAYER_CONFIGURATION_RECORD) {
+        const auto* lcr = dynamic_cast<const LayerConfigurationRecordOBU*>(p);
+        if (lcr && lcr->is_global()) {
+          required.clear();
+          for (uint32_t x : lcr->xlayer_ids()) required.insert(static_cast<uint8_t>(x));
+        }
+      }
+      if (is_tile_group(p->type()) || is_tip_frame(p->type()) || is_sef(p->type()) ||
+          p->type() == OBUType::BRIDGE_FRAME) {
+        present.insert(p->header().get_xlayer_id());
+      }
+    }
+    bool all_present = true;
+    for (uint8_t x : required) all_present = all_present && present.count(x) > 0;
+    sync_flags_[i] = tus[i].is_sync_sample() && all_present;
+    if (tus[i].is_sync_sample() && !all_present) {
+      MUX_WARN("TU {} has a CLK but not every layer of the active configuration is present; "
+               "not a sync sample", i);
+    }
+  }
+}
+
 bool Av2Muxer::add_alpha_info(const OBUParser& parser, uint32_t desc_idx) {
   if (strategy_.alpha_mode < 0) return true;
 
