@@ -27,11 +27,11 @@ namespace {
 constexpr uint32_t kBrandAv02 = MP4_FOUR_CHAR_CODE('a', 'v', '0', '2');
 constexpr uint32_t kBrandIso6 = MP4_FOUR_CHAR_CODE('i', 's', 'o', '6');
 constexpr uint32_t kAtomTypeAv2C = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'C');
-constexpr uint32_t kAtomTypeAv2c = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'c');
+constexpr uint32_t kAtomTypeAu2C = MP4_FOUR_CHAR_CODE('a', 'u', '2', 'C');
 // av2-isobmff sample entry 4CCs: the third character is ASCII zero for out-of-band and
 // uppercase "I" for in-band.
 constexpr uint32_t kSampleEntryTypeAv02 = MP4_FOUR_CHAR_CODE('a', 'v', '0', '2');
-constexpr uint32_t kSampleEntryTypeAvI2 = MP4_FOUR_CHAR_CODE('a', 'v', 'I', '2');
+constexpr uint32_t kSampleEntryTypeAu02 = MP4_FOUR_CHAR_CODE('a', 'u', '0', '2');
 constexpr uint32_t kAtomTypeColr = MP4_FOUR_CHAR_CODE('c', 'o', 'l', 'r');
 constexpr uint32_t kColourTypeNclx = MP4_FOUR_CHAR_CODE('n', 'c', 'l', 'x');
 constexpr uint32_t kAtomTypePixi = MP4_FOUR_CHAR_CODE('p', 'i', 'x', 'i');
@@ -109,7 +109,7 @@ bool Mp4Writer::add_video_track_outofband(uint32_t timescale, uint16_t width, ui
 }
 
 bool Mp4Writer::add_video_track_inband(uint32_t timescale, uint16_t width, uint16_t height,
-                                       const InBandAV2CodecConfigurationBox& av2c,
+                                       const InBandAV2CodecConfigurationBox& au2c,
                                        uint32_t track_width, uint32_t track_height) {
   if (!movie_) return false;
 
@@ -127,23 +127,23 @@ bool Mp4Writer::add_video_track_inband(uint32_t timescale, uint16_t width, uint1
     return false;
   }
 
-  std::vector<uint8_t> av2c_bytes = av2c.serialize();
-  if (av2c_bytes.empty()) {
-    MUX_ERROR("av2c serialization produced empty payload");
+  std::vector<uint8_t> au2c_bytes = au2c.serialize();
+  if (au2c_bytes.empty()) {
+    MUX_ERROR("au2C serialization produced empty payload");
     return false;
   }
 
-  MP4Handle av2c_payload = make_handle(av2c_bytes.data(), av2c_bytes.size());
-  if (!av2c_payload) {
-    MUX_ERROR("MP4NewHandle(av2c payload) failed");
+  MP4Handle au2c_payload = make_handle(au2c_bytes.data(), au2c_bytes.size());
+  if (!au2c_payload) {
+    MUX_ERROR("MP4NewHandle(au2C payload) failed");
     return false;
   }
 
-  MP4GenericAtom av2c_atom = nullptr;
-  err = MP4NewForeignAtom(&av2c_atom, kAtomTypeAv2c, av2c_payload);
-  if (err != MP4NoErr || !av2c_atom) {
-    MUX_ERROR("MP4NewForeignAtom('av2c') failed (err={})", err);
-    MP4DisposeHandle(av2c_payload);
+  MP4GenericAtom au2c_atom = nullptr;
+  err = MP4NewForeignAtom(&au2c_atom, kAtomTypeAu2C, au2c_payload);
+  if (err != MP4NoErr || !au2c_atom) {
+    MUX_ERROR("MP4NewForeignAtom('au2C') failed (err={})", err);
+    MP4DisposeHandle(au2c_payload);
     return false;
   }
 
@@ -155,9 +155,9 @@ bool Mp4Writer::add_video_track_inband(uint32_t timescale, uint16_t width, uint1
   }
 
   err = ISONewGeneralSampleDescription(track_, entry, /*dataRefIdx=*/1,
-                                       kSampleEntryTypeAvI2, av2c_atom);
+                                       kSampleEntryTypeAu02, au2c_atom);
   if (err != MP4NoErr) {
-    MUX_ERROR("ISONewGeneralSampleDescription('avI2') failed (err={})", err);
+    MUX_ERROR("ISONewGeneralSampleDescription('au02') failed (err={})", err);
     MP4DisposeHandle(entry);
     return false;
   }

@@ -25,6 +25,9 @@ This fetches MPEG's libisomedia reference implementation automatically.
 # Force colour metadata when the bitstream has no CI/LCR/OPS color info
 ./av2_mux input.obu -o output.mp4 --colr-override 1:13:1:0
 
+# In-band configuration: sample entry 'au02' with an 'au2C' box, config OBUs stay in the samples
+./av2_mux input.obu -o output.mp4 --inband
+
 # Control samples-per-chunk in stsc
 ./av2_mux input.obu -o output.mp4 --samples-per-chunk 60
 

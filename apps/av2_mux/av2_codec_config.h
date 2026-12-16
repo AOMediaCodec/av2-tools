@@ -79,8 +79,8 @@ inline bool operator!=(const OutOfBandAV2CodecConfigurationBox& a,
   return !(a == b);
 }
 
-// InBandAV2CodecConfigurationBox ('av2c') per av2-isobmff:
-//   aligned(8) class InBandAV2CodecConfigurationBox extends AV2CodecConfigurationBox('av2c') {
+// InBandAV2CodecConfigurationBox ('au2C') per av2-isobmff:
+//   aligned(8) class InBandAV2CodecConfigurationBox extends AV2CodecConfigurationBox('au2C') {
 //     unsigned int(3) reserved1 = 0;
 //     unsigned int(2) max_num_streams_minus_1;
 //     unsigned int(5) max_profile_idc;

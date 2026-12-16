@@ -26,22 +26,22 @@ namespace av2_obu {
 namespace {
 
 constexpr uint32_t kSampleEntryTypeAv02 = MP4_FOUR_CHAR_CODE('a', 'v', '0', '2');
-constexpr uint32_t kSampleEntryTypeAvI2 = MP4_FOUR_CHAR_CODE('a', 'v', 'I', '2');
+constexpr uint32_t kSampleEntryTypeAu02 = MP4_FOUR_CHAR_CODE('a', 'u', '0', '2');
 
 // True when the sample entry carries its configuration OBUs in-band (samples) rather than
 // out-of-band in an 'av2C' box.
-constexpr bool is_inband_entry(uint32_t t) { return t == kSampleEntryTypeAvI2; }
+constexpr bool is_inband_entry(uint32_t t) { return t == kSampleEntryTypeAu02; }
 
 constexpr bool is_av2_entry(uint32_t t) { return t == kSampleEntryTypeAv02 || is_inband_entry(t); }
 
 constexpr uint32_t kAtomTypeAv2C = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'C');
-constexpr uint32_t kAtomTypeAv2c = MP4_FOUR_CHAR_CODE('a', 'v', '2', 'c');
+constexpr uint32_t kAtomTypeAu2C = MP4_FOUR_CHAR_CODE('a', 'u', '2', 'C');
 
 // OutOfBandAV2CodecConfigurationBox ('av2C') payload layout per av2-isobmff:
 // 2-byte prefix (reserved1, config_obus_count_minus1) followed by config_obu[].
 constexpr size_t kAv2CPrefixSize = 2;
-// InBandAV2CodecConfigurationBox ('av2c') payload size per av2-isobmff.
-constexpr size_t kAv2cPayloadSize = 2;
+// InBandAV2CodecConfigurationBox ('au2C') payload size per av2-isobmff.
+constexpr size_t kAu2CPayloadSize = 2;
 
 // Annex B-framed Temporal Delimiter OBU (leb128(1) = 0x01, header = 0x08).
 constexpr uint8_t kTdBytes[2] = {0x01, 0x08};
@@ -116,7 +116,7 @@ bool sample_has_rap_frame(const std::vector<AnnexBObuSlice>& obus) {
   return false;
 }
 
-// Find the first track whose sample entry type is 'av02' or 'avI2'.
+// Find the first track whose sample entry type is 'av02' or 'au02'.
 uint32_t find_av2_track(MP4Movie movie, uint32_t* out_track_count, uint32_t* out_entry_type) {
   uint32_t count = 0;
   if (MP4GetMovieTrackCount(movie, &count) != MP4NoErr) return 0;
@@ -170,7 +170,7 @@ bool read_config_atom_payload(MP4Media media, uint32_t desc_index, uint32_t& out
       MP4DisposeHandle(entry_h);
       return false;
     }
-    if (child_type == kAtomTypeAv2C || child_type == kAtomTypeAv2c) {
+    if (child_type == kAtomTypeAv2C || child_type == kAtomTypeAu2C) {
       out_box_type = child_type;
       out_bytes.assign(p + cursor + 8, p + cursor + child_size);
       MP4DisposeHandle(entry_h);
@@ -179,7 +179,7 @@ bool read_config_atom_payload(MP4Media media, uint32_t desc_index, uint32_t& out
     cursor += child_size;
   }
 
-  spdlog::error("Neither 'av2C' nor 'av2c' box found among VisualSampleEntry children");
+  spdlog::error("Neither 'av2C' nor 'au2C' box found among VisualSampleEntry children");
   MP4DisposeHandle(entry_h);
   return false;
 }
@@ -199,7 +199,7 @@ bool Av2Demuxer::demux(const std::string& input_mp4, const std::string& output_o
   uint32_t entry_type = 0;
   uint32_t track_idx = find_av2_track(movie, &track_count, &entry_type);
   if (track_idx == 0) {
-    spdlog::error("No AV2 video track ('av02' or 'avI2') found in {} ({} track(s) total)",
+    spdlog::error("No AV2 video track ('av02' or 'au02') found in {} ({} track(s) total)",
                   input_mp4, track_count);
     MP4DisposeMovie(movie);
     return false;
@@ -269,13 +269,13 @@ bool Av2Demuxer::demux(const std::string& input_mp4, const std::string& output_o
       spdlog::debug("av2C desc_idx {}: {} payload bytes (2-byte header + {} config_obu(s), {} bytes)",
                     desc_index, cfg.raw_bytes.size(), expected_count, cfg.config_obus_size);
     } else {
-      if (cfg.raw_bytes.size() < kAv2cPayloadSize) {
-        spdlog::error("av2c payload too short ({} bytes, need >= {}) for desc_idx {}",
-                      cfg.raw_bytes.size(), kAv2cPayloadSize, desc_index);
+      if (cfg.raw_bytes.size() < kAu2CPayloadSize) {
+        spdlog::error("au2C payload too short ({} bytes, need >= {}) for desc_idx {}",
+                      cfg.raw_bytes.size(), kAu2CPayloadSize, desc_index);
         MP4DisposeMovie(movie);
         return false;
       }
-      spdlog::debug("av2c desc_idx {}: {}-byte in-band configuration header", desc_index,
+      spdlog::debug("au2C desc_idx {}: {}-byte in-band configuration header", desc_index,
                     cfg.raw_bytes.size());
     }
   }

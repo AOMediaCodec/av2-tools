@@ -499,7 +499,7 @@ TEST(AV2ISOBMFFTest, MetadataConfigOBUAndSampleFiltering) {
   EXPECT_EQ(oob_sample_obus[4]->type(), OBUType::METADATA_GROUP);
   EXPECT_EQ(oob_sample_obus[4]->header().get_xlayer_id(), GLOBAL_XLAYER_ID);
 
-  // In-band ('avI2'): strip TD, CI, Padding, but keep config OBUs in sample
+  // In-band ('au02'): strip TD, CI, Padding, but keep config OBUs in sample
   auto inband_sample_obus = tu.sample_obus(/*keep_td=*/false, /*strip_config_obus=*/false);
   ASSERT_EQ(inband_sample_obus.size(), 8u);
   EXPECT_EQ(inband_sample_obus[0]->type(), OBUType::METADATA);
@@ -587,7 +587,7 @@ TEST(AV2ISOBMFFTest, OutOfBandAV2CodecConfigurationBoxSerializeParseAndOrdering)
 }
 
 // ============================================================================
-// 3. InBandAV2CodecConfigurationBox ('av2c') Tests
+// 3. InBandAV2CodecConfigurationBox ('au2C') Tests
 // ============================================================================
 
 TEST(AV2ISOBMFFTest, InBandAV2CodecConfigurationBoxSerializeAndParse) {
@@ -609,7 +609,7 @@ TEST(AV2ISOBMFFTest, InBandAV2CodecConfigurationBoxSerializeAndParse) {
   EXPECT_EQ(parsed.max_level_idx, 12u);
   EXPECT_EQ(parsed.max_tier, 1u);
 
-  // Unrecognized trailing bytes in 'av2c' (> 2 bytes) must be ignored per ISOBMFF
+  // Unrecognized trailing bytes in 'au2C' (> 2 bytes) must be ignored per ISOBMFF
   auto bytes_with_trailing = bytes;
   bytes_with_trailing.push_back(0xFF);
   bytes_with_trailing.push_back(0x00);
@@ -717,6 +717,9 @@ TEST(AV2ISOBMFFTest, PixiBoxAndCodecsStringDerivation) {
   ASSERT_NE(first_sh, nullptr);
   std::string codecs = build_codecs_string("av02", first_sh->sequence_header(), pixi, *colr_opt);
   EXPECT_EQ(codecs, "av02.0.04M.10.4.22.09.16.09.0");
+  // The sample entry 4CC is the prefix: the in-band flavour starts with "au02."
+  EXPECT_EQ(build_codecs_string("au02", first_sh->sequence_header(), pixi, *colr_opt),
+            "au02.0.04M.10.4.22.09.16.09.0");
 
   // Default suffix ".3.22.01.01.01.0" should be omitted
   PixiBox default_pixi;
@@ -731,7 +734,7 @@ TEST(AV2ISOBMFFTest, PixiBoxAndCodecsStringDerivation) {
 }
 
 // ============================================================================
-// 5. End-to-End Muxer & Demuxer Conformance Tests ('av02' & 'avI2')
+// 5. End-to-End Muxer & Demuxer Conformance Tests ('av02' & 'au02')
 // ============================================================================
 
 TEST(AV2ISOBMFFTest, OutOfBandMuxAndDemuxRoundTrip) {
@@ -839,8 +842,9 @@ TEST(AV2ISOBMFFTest, InBandMuxAndDemuxRoundTrip) {
   auto mp4_bytes = read_bytes_from_file(out_mp4);
   ASSERT_FALSE(mp4_bytes.empty());
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "av02"));
-  EXPECT_EQ(first_sample_entry_type(mp4_bytes), "avI2");
-  EXPECT_TRUE(contains_fourcc(mp4_bytes, "av2c"));
+  EXPECT_EQ(first_sample_entry_type(mp4_bytes), "au02");
+  EXPECT_TRUE(contains_fourcc(mp4_bytes, "au2C"));
+  EXPECT_FALSE(contains_fourcc(mp4_bytes, "av2C"));
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "colr"));
   EXPECT_TRUE(contains_fourcc(mp4_bytes, "pixi"));
 
@@ -1212,7 +1216,7 @@ void check_non_monotonic_stream(const TestStream& ts, const std::string& stem) {
     ASSERT_TRUE(muxer.package(in_parser, out_mp4));
 
     const auto mp4 = read_bytes_from_file(out_mp4);
-    EXPECT_EQ(first_sample_entry_type(mp4), v.inband ? "avI2" : "av02");
+    EXPECT_EQ(first_sample_entry_type(mp4), v.inband ? "au02" : "av02");
     const size_t fragments = find_all_fourcc(mp4, "moof").size();
     if (!v.fragmented) {
       EXPECT_EQ(fragments, 0u);
@@ -1491,7 +1495,7 @@ void check_repeated_clk_identical_config(bool inband, const std::string& stem) {
   const auto stsd = find_all_fourcc(mp4, "stsd");
   ASSERT_EQ(stsd.size(), 1u);
   EXPECT_EQ(be32(mp4, stsd[0] + 4 + 4), 1u) << "sample entries";
-  EXPECT_EQ(first_sample_entry_type(mp4), inband ? "avI2" : "av02");
+  EXPECT_EQ(first_sample_entry_type(mp4), inband ? "au02" : "av02");
 
   const auto stsz = find_all_fourcc(mp4, "stsz");
   ASSERT_EQ(stsz.size(), 1u);
@@ -1592,6 +1596,43 @@ TEST(AV2ISOBMFFTest, IdenticalHdrMetadataAcrossCvsDoesNotWarn) {
   const std::string log =
     capture_mux_log([&] { mux_stream_to_mp4(stream, "test_clli_same", opts, nullptr); });
   EXPECT_EQ(count_occurrences(log, "metadata differs"), 0u) << log;
+}
+
+// ---- in-band flavour: 'au02' sample entry + 'au2C' config box ----
+
+std::vector<uint8_t> make_inband_mp4(const std::string& stem) {
+  UserOptions opts;
+  opts.frame_rate = 30.0;
+  opts.inband_config = true;
+  return mux_stream_to_mp4(make_two_tu_stream({}), stem, opts, nullptr);
+}
+
+bool demux_bytes(const std::vector<uint8_t>& mp4, const std::string& stem) {
+  const std::string in = stem + ".mp4";
+  const std::string out = stem + ".obu";
+  write_bytes_to_file(in, mp4);
+  const bool ok = Av2Demuxer().demux(in, out);
+  std::remove(in.c_str());
+  std::remove(out.c_str());
+  return ok;
+}
+
+TEST(AV2ISOBMFFTest, DemuxerFindsInBandTrackWithAu02AndAu2C) {
+  const auto mp4 = make_inband_mp4("test_au02");
+  ASSERT_FALSE(mp4.empty());
+  EXPECT_EQ(first_sample_entry_type(mp4), "au02");
+  EXPECT_TRUE(contains_fourcc(mp4, "au2C"));
+  EXPECT_FALSE(contains_fourcc(mp4, "av2C"));
+  EXPECT_TRUE(demux_bytes(mp4, "test_au02_demux"));
+}
+
+TEST(AV2ISOBMFFTest, OutOfBandOutputKeepsAv02AndAv2C) {
+  UserOptions opts;
+  opts.frame_rate = 30.0;
+  const auto mp4 = mux_stream_to_mp4(make_two_tu_stream({}), "test_av02_unchanged", opts, nullptr);
+  EXPECT_EQ(first_sample_entry_type(mp4), "av02");
+  EXPECT_TRUE(contains_fourcc(mp4, "av2C"));
+  EXPECT_FALSE(contains_fourcc(mp4, "au2C"));
 }
 
 }  // namespace

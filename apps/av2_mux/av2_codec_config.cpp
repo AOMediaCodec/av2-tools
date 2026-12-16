@@ -349,7 +349,7 @@ bool OutOfBandAV2CodecConfigurationBox::parse(const uint8_t* data, size_t size,
   return true;
 }
 
-// ==================== InBandAV2CodecConfigurationBox ('av2c') ====================
+// ==================== InBandAV2CodecConfigurationBox ('au2C') ====================
 
 std::vector<uint8_t> InBandAV2CodecConfigurationBox::serialize() const {
   uint8_t b0 = static_cast<uint8_t>(((reserved1 & 0x07) << 5) |

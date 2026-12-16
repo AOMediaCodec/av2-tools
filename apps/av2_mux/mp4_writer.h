@@ -43,9 +43,9 @@ public:
                                  const OutOfBandAV2CodecConfigurationBox& av2c,
                                  uint32_t track_width = 0, uint32_t track_height = 0);
 
-  // Creates the track and its in-band ('avI2') sample entry (desc_idx == 1).
+  // Creates the track and its in-band ('au02') sample entry (desc_idx == 1).
   bool add_video_track_inband(uint32_t timescale, uint16_t width, uint16_t height,
-                              const InBandAV2CodecConfigurationBox& av2c,
+                              const InBandAV2CodecConfigurationBox& au2c,
                               uint32_t track_width = 0, uint32_t track_height = 0);
 
   // Must be called after add_video_track_outofband()/add_video_track_inband()/add_sample_entry()
