@@ -48,10 +48,12 @@ See `--help` for the full flag list.
 1 premultiplied in non-linear RGB, 2 premultiplied in linear light, `is_float` clear), then
 `opaque_value` and `transparent_value` as 16-bit integers. Without the option no `alpx` is written.
 
-- The alpha layer is the `ALPHA_AUX` layer of the default pair, i.e. the one with the same
-  `view_type`, `view_id` and atlas segment id as the texture layer with the smallest
-  (xlayer, mlayer). `pixi` also describes only this default pair when the stream has more than
-  one texture layer; the other layers stay in `av2C` and in the samples.
+- `pixi` describes only the default layer (the first embedded layer of the first extended layer,
+  x0 m0): its colour channels (e.g. channel_idc 2, 3, 4 for 4:2:0). Alpha and further layers are not
+  listed; they stay in `av2C` and in the samples. This holds for every stream.
+- The alpha layer for `alpx` is the `ALPHA_AUX` layer of the default pair, i.e. the one with the
+  same `view_type`, `view_id` and atlas segment id as the texture layer with the smallest
+  (xlayer, mlayer).
 - `opaque_value` = (1 << BitDepth) - 1 of the alpha layer's sequence header, `transparent_value` = 0.
   This assumes full-range alpha.
 - The mode cannot be read from the bitstream yet, so the option is currently the only source.

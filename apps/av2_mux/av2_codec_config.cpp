@@ -622,17 +622,11 @@ PixiBox PixiBox::from_parser(const OBUParser& parser) {
     active_layers.insert({0, 0});
   }
 
-  // With more than one texture layer, a channel_idc > 1 would repeat (invalid in ISOBMFF 9th ed).
-  // Describe only the default pair; the other layers stay in av2C and in the samples.
-  {
-    const DefaultPair dp = select_default_pair(collect_lcr_layers(parser));
-    if (dp.texture_count > 1) {
-      for (auto it = active_layers.begin(); it != active_layers.end();) {
-        const bool keep = (dp.texture && *it == *dp.texture) ||
-                          std::find(dp.alpha.begin(), dp.alpha.end(), *it) != dp.alpha.end();
-        it = keep ? std::next(it) : active_layers.erase(it);
-      }
-    }
+  // The direct child 'pixi' describes only the default layer: the first embedded layer of the
+  // first extended layer, i.e. the smallest (xlayer_id, mlayer_id). Other layers (alpha, further
+  // views) are not listed; an alpha layer is described by 'alpx'.
+  if (active_layers.size() > 1) {
+    active_layers.erase(std::next(active_layers.begin()), active_layers.end());
   }
 
   // Track used colour channel_idc values for monochrome multi-layer (e.g., CMYK: 2, 3, 4, 7).

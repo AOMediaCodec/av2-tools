@@ -681,7 +681,8 @@ TEST(AV2ISOBMFFTest, PixiBoxAndCodecsStringDerivation) {
   PixiBox pixi = PixiBox::from_parser(parser);
   EXPECT_EQ(pixi.version, 0u);
   EXPECT_EQ(pixi.flags, 1u);
-  ASSERT_EQ(pixi.channels.size(), 4u);
+  // Only the default layer (x0 m0) is described; the alpha layer is not listed.
+  ASSERT_EQ(pixi.channels.size(), 3u);
 
   // Y channel
   EXPECT_EQ(pixi.channels[0].bits_per_channel, 10u);
@@ -697,30 +698,32 @@ TEST(AV2ISOBMFFTest, PixiBoxAndCodecsStringDerivation) {
     EXPECT_EQ(pixi.channels[i].subsampling_location, 2u);
   }
 
-  // Alpha channel
-  EXPECT_EQ(pixi.channels[3].bits_per_channel, 8u);
-  EXPECT_EQ(pixi.channels[3].channel_idc, 5u);
-  EXPECT_FALSE(pixi.channels[3].subsampling_flag);
+  // Serialization of a pixi that also carries an alpha channel (used for the codecs string below)
+  PixiBox pixi_with_alpha = pixi;
+  PixiChannel alpha;
+  alpha.bits_per_channel = 8;
+  alpha.channel_idc = 5;
+  pixi_with_alpha.channels.push_back(alpha);
 
   // Round-trip serialize/parse PixiBox (including unrecognized trailing bytes per ISOBMFF)
   auto pixi_bytes = pixi.serialize_payload();
   PixiBox parsed_pixi;
   ASSERT_TRUE(PixiBox::parse_payload(pixi_bytes.data(), pixi_bytes.size(), parsed_pixi));
-  ASSERT_EQ(parsed_pixi.channels.size(), 4u);
-  EXPECT_EQ(parsed_pixi.channels[3].channel_idc, 5u);
+  ASSERT_EQ(parsed_pixi.channels.size(), 3u);
+  EXPECT_EQ(parsed_pixi.channels[2].channel_idc, 4u);
   auto pixi_with_trailing = pixi_bytes;
   pixi_with_trailing.push_back(0xAA);
   PixiBox parsed_pixi_trailing;
   ASSERT_TRUE(PixiBox::parse_payload(pixi_with_trailing.data(), pixi_with_trailing.size(),
                                      parsed_pixi_trailing));
-  EXPECT_EQ(parsed_pixi_trailing.channels.size(), 4u);
+  EXPECT_EQ(parsed_pixi_trailing.channels.size(), 3u);
 
   // Codecs string matches av2-isobmff #codecsparam example (with av02 4CC)
   auto colr_opt = extract_colr_info(parser);
   ASSERT_TRUE(colr_opt.has_value());
   const auto* first_sh = dynamic_cast<const SequenceHeaderOBU*>(parser.obus()[1].get());
   ASSERT_NE(first_sh, nullptr);
-  std::string codecs = build_codecs_string("av02", first_sh->sequence_header(), pixi, *colr_opt);
+  std::string codecs = build_codecs_string("av02", first_sh->sequence_header(), pixi_with_alpha, *colr_opt);
   EXPECT_EQ(codecs, "av02.0.04M.10.4.22.09.16.09.0");
   // The sample entry 4CC is the prefix: the in-band flavour starts with "au02."
   EXPECT_EQ(build_codecs_string("au02", first_sh->sequence_header(), pixi, *colr_opt),
@@ -728,8 +731,7 @@ TEST(AV2ISOBMFFTest, PixiBoxAndCodecsStringDerivation) {
 
   // Default suffix ".3.22.01.01.01.0" should be omitted
   PixiBox default_pixi;
-  default_pixi.channels = pixi.channels;
-  default_pixi.channels.pop_back();  // Remove alpha -> 3 channels
+  default_pixi.channels = pixi.channels;  // 3 colour channels, no alpha
   ColrInfo default_colr{1, 1, 1, 0};
   std::string short_codecs =
       build_codecs_string("av02", first_sh->sequence_header(), default_pixi, default_colr);
@@ -893,7 +895,8 @@ TEST(AV2ISOBMFFTest, Chroma422And444AndDepthGainMapPixi) {
   ASSERT_TRUE(parser.parse_file(fname));
 
   PixiBox pixi = PixiBox::from_parser(parser);
-  ASSERT_EQ(pixi.channels.size(), 7u);
+  // Only the default layer (x0) is described; the gain map and depth layers are not listed.
+  ASSERT_EQ(pixi.channels.size(), 3u);
   // xlayer 0: 12-bit 4:2:2 texture -> channel_idc 2, 3 (subsampling_type=1), 4 (subsampling_type=1)
   EXPECT_EQ(pixi.channels[0].bits_per_channel, 12u);
   EXPECT_EQ(pixi.channels[0].channel_idc, 2u);
@@ -904,19 +907,6 @@ TEST(AV2ISOBMFFTest, Chroma422And444AndDepthGainMapPixi) {
   EXPECT_EQ(pixi.channels[2].channel_idc, 4u);
   EXPECT_TRUE(pixi.channels[2].subsampling_flag);
   EXPECT_EQ(pixi.channels[2].subsampling_type, 1u);
-
-  // xlayer 1: 10-bit 4:4:4 gain map -> 3 channels with channel_idc = 1 (Unspecified);
-  // per ISOBMFF 9th Ed. §12.1.11.2, subsampling fields are only present when channel_idc > 1.
-  for (size_t i : {3u, 4u, 5u}) {
-    EXPECT_EQ(pixi.channels[i].bits_per_channel, 10u);
-    EXPECT_EQ(pixi.channels[i].channel_idc, 1u);
-    EXPECT_FALSE(pixi.channels[i].subsampling_flag);
-  }
-
-  // xlayer 2: 8-bit 4:0:0 depth -> channel_idc = 6 (Depth)
-  EXPECT_EQ(pixi.channels[6].bits_per_channel, 8u);
-  EXPECT_EQ(pixi.channels[6].channel_idc, 6u);
-  EXPECT_FALSE(pixi.channels[6].subsampling_flag);
 
   std::remove(fname.c_str());
 }
@@ -1730,34 +1720,36 @@ TEST(AV2ISOBMFFTest, AlpxErrorsOnLimitedRangeOrMissingAlphaLayer) {
                        "test_alpx_noalpha", alpha_options("straight"), &mp4));
 }
 
-TEST(AV2ISOBMFFTest, PixiOfTextureAlphaStream) {
+// 'pixi' describes only the default layer (x0 m0): three colour channels, no alpha channel.
+void expect_default_layer_pixi(const PixiBox& pixi) {
+  const std::vector<uint8_t> expected_idc = {2, 3, 4};
+  ASSERT_EQ(pixi.channels.size(), expected_idc.size());
+  for (size_t i = 0; i < expected_idc.size(); ++i) {
+    EXPECT_EQ(pixi.channels[i].channel_idc, expected_idc[i]) << i;
+    EXPECT_EQ(pixi.channels[i].bits_per_channel, 10u) << i;
+    EXPECT_EQ(pixi.channels[i].subsampling_flag, i > 0) << i;
+  }
+}
+
+TEST(AV2ISOBMFFTest, PixiOfTextureAlphaStreamDescribesOnlyTheTextureLayer) {
   const std::string fname = "test_pixi_alpha.obu";
   write_bytes_to_file(fname, make_texture_alpha_stream(1, true));
   OBUParser parser;
   ASSERT_TRUE(parser.parse_file(fname));
-  const PixiBox pixi = PixiBox::from_parser(parser);
-  const std::vector<uint8_t> expected_idc = {2, 3, 4, 5, 0, 0};
-  ASSERT_EQ(pixi.channels.size(), expected_idc.size());
-  for (size_t i = 0; i < expected_idc.size(); ++i) {
-    EXPECT_EQ(pixi.channels[i].channel_idc, expected_idc[i]) << i;
-  }
+  expect_default_layer_pixi(PixiBox::from_parser(parser));
   std::remove(fname.c_str());
 }
 
-// Two views, each texture + alpha: pixi and alpx describe the first view only. The second view's
-// alpha is 8-bit, so alpx coming from the wrong pair would show opaque = 255.
-TEST(AV2ISOBMFFTest, DefaultPairOnlyInPixiAndAlpx) {
+// Two views, each texture + alpha: pixi describes the default layer only; alpx describes the alpha
+// layer of the default pair. The second view's alpha is 8-bit, so alpx coming from the wrong pair
+// would show opaque = 255.
+TEST(AV2ISOBMFFTest, DefaultLayerOnlyInPixiAndDefaultPairAlphaInAlpx) {
   const auto stream = make_texture_alpha_stream(2, true, true, /*second_view_alpha_bit_depth_idc=*/1);
   const std::string fname = "test_pixi_two_pairs.obu";
   write_bytes_to_file(fname, stream);
   OBUParser parser;
   ASSERT_TRUE(parser.parse_file(fname));
-  const PixiBox pixi = PixiBox::from_parser(parser);
-  const std::vector<uint8_t> expected_idc = {2, 3, 4, 5, 0, 0};
-  ASSERT_EQ(pixi.channels.size(), expected_idc.size());
-  for (size_t i = 0; i < expected_idc.size(); ++i) {
-    EXPECT_EQ(pixi.channels[i].channel_idc, expected_idc[i]) << i;
-  }
+  expect_default_layer_pixi(PixiBox::from_parser(parser));
   std::remove(fname.c_str());
 
   std::vector<uint8_t> mp4;
@@ -1766,6 +1758,26 @@ TEST(AV2ISOBMFFTest, DefaultPairOnlyInPixiAndAlpx) {
   ASSERT_EQ(alpx.size(), 16u);
   EXPECT_EQ(alpx[12], 0x03);
   EXPECT_EQ(alpx[13], 0xFF);
+}
+
+// Several texture layers and no LCR (MSDO + atlas streams): still only the default layer.
+TEST(AV2ISOBMFFTest, PixiWithoutLcrDescribesOnlyTheLowestLayer) {
+  std::vector<uint8_t> stream;
+  auto append = [&](const std::vector<uint8_t>& b) {
+    stream.insert(stream.end(), b.begin(), b.end());
+  };
+  append(make_td_obu());
+  append(make_msdo_obu(2, 0, 1, 0));
+  for (uint8_t x = 0; x < 2; ++x) {
+    append(make_seq_header_obu(x, 0, 1, 0, CHROMA_FORMAT_420, 0, 176, 144));
+    append(make_clk_obu(x, 0));
+  }
+  const std::string fname = "test_pixi_no_lcr.obu";
+  write_bytes_to_file(fname, stream);
+  OBUParser parser;
+  ASSERT_TRUE(parser.parse_file(fname));
+  expect_default_layer_pixi(PixiBox::from_parser(parser));
+  std::remove(fname.c_str());
 }
 
 // MSDO with two layers: a TU whose CLK is present in only one layer is not a sync sample.
