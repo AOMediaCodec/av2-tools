@@ -613,6 +613,10 @@ bool Av2Muxer::assemble_sample_bytes(const TemporalUnit& tu, std::vector<uint8_t
   return true;
 }
 
+// TODO: once the AV2 alpha information metadata OBU (METADATA_TYPE_ALPHA_INFORMATION) is defined
+// and parsed, derive premultiplication mode and opaque/transparent values from that metadata and
+// let --alpha-mode (and possible value options) only force or override them. Until then the CLI
+// option is the only source of the premultiplication mode.
 bool Av2Muxer::add_alpha_info(const OBUParser& parser, uint32_t desc_idx) {
   if (strategy_.alpha_mode < 0) return true;
 
