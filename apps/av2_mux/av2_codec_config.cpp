@@ -508,6 +508,8 @@ PixiBox PixiBox::from_parser(const OBUParser& parser) {
 
   // Map (xlayer_id, mlayer_id) -> (layer_type, auxiliary_type)
   std::map<std::pair<uint8_t, uint8_t>, std::pair<uint32_t, uint32_t>> layer_roles;
+  // (xlayer_id, mlayer_id) -> (view_type, view_id, atlas_segment_id) from the LCR.
+  std::map<std::pair<uint8_t, uint8_t>, std::tuple<uint32_t, uint32_t, uint32_t>> layer_views;
 
   for (const auto& obu : parser.obus()) {
     const uint8_t xid = obu->header().get_xlayer_id();
@@ -535,6 +537,7 @@ PixiBox PixiBox::from_parser(const OBUParser& parser) {
                 const uint8_t el_mid = static_cast<uint8_t>(el.mlayer_id);
                 active_layers.insert({gp_xid, el_mid});
                 layer_roles[{gp_xid, el_mid}] = {el.layer_type, el.auxiliary_type};
+                layer_views[{gp_xid, el_mid}] = {el.view_type, el.view_id, el.atlas_segment_id};
               }
             } else {
               active_layers.insert({gp_xid, 0});
@@ -547,6 +550,7 @@ PixiBox PixiBox::from_parser(const OBUParser& parser) {
               const uint8_t el_mid = static_cast<uint8_t>(el.mlayer_id);
               active_layers.insert({xid, el_mid});
               layer_roles[{xid, el_mid}] = {el.layer_type, el.auxiliary_type};
+              layer_views[{xid, el_mid}] = {el.view_type, el.view_id, el.atlas_segment_id};
             }
           } else {
             active_layers.insert({xid, 0});
@@ -576,6 +580,31 @@ PixiBox PixiBox::from_parser(const OBUParser& parser) {
       sh_by_xlayer.empty() ? nullptr : sh_by_xlayer.begin()->second;
   if (active_layers.empty() && fallback_sh != nullptr) {
     active_layers.insert({0, 0});
+  }
+
+  // With more than one texture layer, a channel_idc > 1 would repeat (invalid in ISOBMFF 9th ed).
+  // Describe only the default pair: the texture layer with the smallest (xlayer_id, mlayer_id)
+  // and the alpha layers with the same view_type, view_id and atlas segment id. The other layers
+  // stay in av2C and in the samples.
+  {
+    std::optional<std::pair<uint8_t, uint8_t>> default_texture;
+    size_t texture_layers = 0;
+    for (const auto& [key, role] : layer_roles) {  // std::map: ordered by (xlayer, mlayer)
+      if (role.first != TEXTURE_LAYER || !active_layers.count(key)) continue;
+      ++texture_layers;
+      if (!default_texture) default_texture = key;
+    }
+    if (texture_layers > 1) {
+      const auto want = layer_views[*default_texture];
+      for (auto it = active_layers.begin(); it != active_layers.end();) {
+        const auto role = layer_roles.find(*it);
+        const bool keep =
+            *it == *default_texture ||
+            (role != layer_roles.end() && role->second.first == AUX_LAYER &&
+             role->second.second == ALPHA_AUX && layer_views[*it] == want);
+        it = keep ? std::next(it) : active_layers.erase(it);
+      }
+    }
   }
 
   // Track used colour channel_idc values for monochrome multi-layer (e.g., CMYK: 2, 3, 4, 7).
