@@ -111,6 +111,11 @@ struct FrameHeaderInfo {
   // Whether parsing succeeded
   bool parsed = false;
 
+  // Parses frame_header_info() up to and including refresh_frame_flags. `finished` is set when
+  // nothing follows (show_existing_frame).
+  bool parse_prefix(BitstreamReader& br, OBUType obu_type, const AV2SequenceHeader& seq_header,
+                    bool& finished);
+
   // Parse lightweight frame header fields from the bitstream.
   // Parses only what's needed for packaging: frame type, order hint,
   // refresh flags, dimensions, references. Stops before coding parameters.
@@ -125,5 +130,9 @@ struct FrameHeaderInfo {
 
   json to_json() const;
 };
+
+// film_grain_config(): reads apply_grain, fgm_id and grain_seed according to the output flags.
+void parse_film_grain_config(BitstreamReader& br, const AV2SequenceHeader& sh,
+                             FrameHeaderInfo& fhi);
 
 }  // namespace av2_obu

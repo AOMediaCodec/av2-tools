@@ -10,6 +10,75 @@ FetchContent_Declare(
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
+# Tile grid tests
+add_executable(test_tile_grid
+  core/test_tile_grid.cpp
+)
+target_link_libraries(test_tile_grid
+  PRIVATE
+    av2_obu
+    gtest_main
+    gtest
+)
+target_include_directories(test_tile_grid
+  PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/include
+)
+add_test(NAME TileGridTests COMMAND test_tile_grid)
+set_property(TARGET test_tile_grid PROPERTY CXX_STANDARD 17)
+set_property(TARGET test_tile_grid PROPERTY CXX_STANDARD_REQUIRED ON)
+target_compile_options(test_tile_grid PRIVATE
+  $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -g -O0>
+  $<$<CXX_COMPILER_ID:MSVC>:/W4 /Od>
+)
+
+# Reference state tests
+add_executable(test_ref_state
+  core/test_ref_state.cpp
+)
+target_link_libraries(test_ref_state
+  PRIVATE
+    av2_obu
+    gtest_main
+    gtest
+)
+target_include_directories(test_ref_state
+  PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/include
+)
+add_test(NAME RefStateTests COMMAND test_ref_state)
+set_property(TARGET test_ref_state PROPERTY CXX_STANDARD 17)
+set_property(TARGET test_ref_state PROPERTY CXX_STANDARD_REQUIRED ON)
+target_compile_options(test_ref_state PRIVATE
+  $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -g -O0>
+  $<$<CXX_COMPILER_ID:MSVC>:/W4 /Od>
+)
+
+# Frame header layout tests
+add_executable(test_frame_header_layout
+  core/test_frame_header_layout.cpp
+)
+target_link_libraries(test_frame_header_layout
+  PRIVATE
+    av2_obu
+    gtest_main
+    gtest
+)
+target_include_directories(test_frame_header_layout
+  PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/include
+)
+add_test(NAME FrameHeaderLayoutTests COMMAND test_frame_header_layout)
+set_property(TARGET test_frame_header_layout PROPERTY CXX_STANDARD 17)
+set_property(TARGET test_frame_header_layout PROPERTY CXX_STANDARD_REQUIRED ON)
+target_compile_options(test_frame_header_layout PRIVATE
+  $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -g -O0>
+  $<$<CXX_COMPILER_ID:MSVC>:/W4 /Od>
+)
+
 # Core tests
 add_executable(test_obu_parser
   core/test_obu_parser.cpp
