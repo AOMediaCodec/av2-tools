@@ -194,9 +194,9 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
     uint16_t width = static_cast<uint16_t>(w_full & 0xFFFF);
     uint16_t height = static_cast<uint16_t>(h_full & 0xFFFF);
 
-    InBandAV2CodecConfigurationBox av2c_inband =
+    InBandAV2CodecConfigurationBox au2c_inband =
         InBandAV2CodecConfigurationBox::from_parser(parser);
-    if (!writer_.add_video_track_inband(strategy_.timescale, width, height, av2c_inband,
+    if (!writer_.add_video_track_inband(strategy_.timescale, width, height, au2c_inband,
                                         tkhd_width_for(width), height)) {
       return false;
     }
