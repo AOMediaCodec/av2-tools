@@ -32,7 +32,11 @@ std::string uuid_to_string(const std::array<uint8_t, 16>& u) {
 }
 }  // namespace
 
-bool MetadataUnit::parse_simple_header(BitstreamReader& br) {
+bool MetadataUnit::parse_simple_header(BitstreamReader& br, uint32_t obu_xlayer_id,
+                                       uint32_t obu_mlayer_id) {
+  obu_xlayer_id_ = obu_xlayer_id;
+  obu_mlayer_id_ = obu_mlayer_id;
+
   // Parse short metadata unit header
   muh_layer_idc_ = static_cast<uint8_t>(br.read_bits(3));
   muh_cancel_flag_ = static_cast<uint8_t>(br.read_bits(1));
@@ -53,7 +57,44 @@ bool MetadataUnit::parse_simple_header(BitstreamReader& br) {
   return true;
 }
 
-bool MetadataUnit::parse_group_header(BitstreamReader& br, uint32_t obu_xlayer_id) {
+bool MetadataUnit::applies_to_layer(uint32_t x, uint32_t m) const {
+  const bool global_obu = (obu_xlayer_id_ == 31);  // GLOBAL_XLAYER_ID
+  switch (muh_layer_idc_) {
+    case static_cast<uint32_t>(LayerIdc::LAYER_GLOBAL):
+      // all layers if obu_xlayer_id is GLOBAL_XLAYER_ID, else layers with matching obu_xlayer_id
+      return global_obu || x == obu_xlayer_id_;
+    case static_cast<uint32_t>(LayerIdc::LAYER_CURRENT):
+      return x == obu_xlayer_id_ && m == obu_mlayer_id_;
+    case static_cast<uint32_t>(LayerIdc::LAYER_VALUES): {
+      if (m > 7) {
+        return false;  // muh_mlayer_map is 8 bits
+      }
+      if (!global_obu) {
+        return x == obu_xlayer_id_ && !muh_mlayer_maps_.empty() &&
+               ((muh_mlayer_maps_[0] >> m) & 1);
+      }
+      if (x >= 31 || !((muh_xlayer_map_ >> x) & 1)) {
+        return false;
+      }
+      // One muh_mlayer_map per set bit of muh_xlayer_map, in increasing order of x
+      size_t idx = 0;
+      for (uint32_t n = 0; n < x; n++) {
+        if ((muh_xlayer_map_ >> n) & 1) {
+          idx++;
+        }
+      }
+      return idx < muh_mlayer_maps_.size() && ((muh_mlayer_maps_[idx] >> m) & 1);
+    }
+    default:  // LAYER_UNSPECIFIED and reserved values
+      return false;
+  }
+}
+
+bool MetadataUnit::parse_group_header(BitstreamReader& br, uint32_t obu_xlayer_id,
+                                      uint32_t obu_mlayer_id) {
+  obu_xlayer_id_ = obu_xlayer_id;
+  obu_mlayer_id_ = obu_mlayer_id;
+
   // Parse metadata group unit header
   metadata_type_ = br.read_leb128();
 
@@ -531,6 +572,34 @@ bool MetadataUnit::parse_payload(BitstreamReader& br, uint32_t short_payload_siz
       }
       break;
 
+    case MetadataType::ALPHA_INFORMATION:
+      LIB_DEBUG("    Parsing ALPHA_INFORMATION metadata");
+      alpha_ = AlphaInformation{};
+      alpha_.use_idc = static_cast<uint32_t>(br.read_bits(3));
+      LIB_DEBUG("      ai_alpha_use_idc: {}", alpha_.use_idc);
+      // Reserved use_idc values define no further syntax; the rest is skipped as remaining bits.
+      if (alpha_.use_idc <= static_cast<uint32_t>(AlphaUseIdc::ALPHA_UNSPECIFIED)) {
+        alpha_.parsed_params = true;
+        alpha_.simple_flag = br.read_bits(1) != 0;
+        if (!alpha_.simple_flag) {
+          alpha_.value_length_minus_1 = static_cast<uint32_t>(br.read_bits(5));
+          uint32_t n = alpha_.value_length_minus_1 + 1;
+          alpha_.bitdepth_msb_align_flag = br.read_bits(1) != 0;
+          alpha_.clip_idc = static_cast<uint32_t>(br.read_bits(2));
+          alpha_.incr_flag = br.read_bits(1) != 0;
+          alpha_.transparent_value = static_cast<uint32_t>(br.read_bits(n));
+          alpha_.signaled_opaque_value = static_cast<uint32_t>(br.read_bits(n));
+          alpha_.native_color_domain_flag = br.read_bits(1) != 0;
+          if (alpha_.native_color_domain_flag) {
+            alpha_.color_range = static_cast<uint32_t>(br.read_bits(1));
+            alpha_.color_primaries = static_cast<uint32_t>(br.read_bits(8));
+            alpha_.transfer_characteristics = static_cast<uint32_t>(br.read_bits(8));
+            alpha_.matrix_coefficients = static_cast<uint32_t>(br.read_bits(8));
+          }
+        }
+      }
+      break;
+
     default:
       // Unknown or reserved types are ignored: the remaining-bits loop below skips the payload.
       LIB_WARN("    Unknown or reserved metadata_type {}; skipping its {} byte payload",
@@ -671,6 +740,20 @@ void MetadataUnit::dump() const {
       if (user_data_uuid_present_) {
         LIB_DEBUG("      uuid_iso_iec_11578: {}", uuid_to_string(uuid_iso_iec_11578_));
         LIB_DEBUG("      user_data_payload_byte: {} bytes", user_data_payload_bytes_.size());
+      }
+    } else if (type == MetadataType::ALPHA_INFORMATION) {
+      LIB_DEBUG("      ai_alpha_use_idc: {}", alpha_.use_idc);
+      if (alpha_.parsed_params) {
+        LIB_DEBUG("      ai_alpha_simple_flag: {}", alpha_.simple_flag);
+        if (!alpha_.simple_flag) {
+          LIB_DEBUG("      ai_alpha_value_length_minus_1: {}", alpha_.value_length_minus_1);
+          LIB_DEBUG("      ai_alpha_bitdepth_msb_align_flag: {}", alpha_.bitdepth_msb_align_flag);
+          LIB_DEBUG("      ai_alpha_clip_idc: {}", alpha_.clip_idc);
+          LIB_DEBUG("      ai_alpha_incr_flag: {}", alpha_.incr_flag);
+          LIB_DEBUG("      ai_alpha_transparent_value: {}", alpha_.transparent_value);
+          LIB_DEBUG("      ai_alpha_opaque_value: {}", alpha_.signaled_opaque_value);
+          LIB_DEBUG("      ai_native_color_domain_flag: {}", alpha_.native_color_domain_flag);
+        }
       }
     } else if (type == MetadataType::BANDING_HINTS) {
       LIB_DEBUG("      coding_banding_present_flag: {}", int(coding_banding_present_flag_));
@@ -873,6 +956,59 @@ nlohmann::ordered_json MetadataUnit::to_json() const {
         }
         j["user_data_payload_bytes"] = hex_payload;
         j["user_data_payload_size"] = user_data_payload_bytes_.size();
+      }
+    } else if (type == MetadataType::ALPHA_INFORMATION) {
+      static const char* const kUseNames[] = {"ALPHA_STRAIGHT", "ALPHA_PREMULTIPLIED",
+                                              "ALPHA_UNSPECIFIED"};
+      // Layers this unit is addressed to (layer addressing only, persistence not applied)
+      {
+        nlohmann::json layers = nlohmann::json::array();
+        bool unbounded = (muh_layer_idc_ == static_cast<uint32_t>(LayerIdc::LAYER_GLOBAL));
+        if (!unbounded) {
+          for (uint32_t x = 0; x < 31; x++) {
+            for (uint32_t m = 0; m < 8; m++) {
+              if (applies_to_layer(x, m)) {
+                layers.push_back({{"xlayer_id", x}, {"mlayer_id", m}});
+              }
+            }
+          }
+          j["applies_to_layers"] = layers;
+        } else {
+          if (obu_xlayer_id_ == 31) {
+            j["applies_to_layers"] = "all";
+          } else {
+            j["applies_to_layers"] = {{"xlayer_id", obu_xlayer_id_}, {"mlayer_id", "all"}};
+          }
+        }
+      }
+      j["ai_alpha_use_idc"] = alpha_.use_idc;
+      j["ai_alpha_use_name"] = alpha_.use_idc < 3 ? kUseNames[alpha_.use_idc] : "ALPHA_RESERVED";
+      if (alpha_.parsed_params) {
+        j["ai_alpha_simple_flag"] = alpha_.simple_flag;
+        if (alpha_.simple_flag) {
+          // Inferred values; the opaque value depends on the alpha layer's bit depth, which is
+          // not known at this level.
+          j["ai_alpha_bitdepth_msb_align_flag"] = 0;
+          j["ai_alpha_clip_idc"] = 0;
+          j["ai_alpha_incr_flag"] = 0;
+          j["ai_alpha_transparent_value"] = 0;
+          j["ai_alpha_opaque_value_inferred"] = "(1 << AlphaBitDepth) - 1";
+          j["ai_native_color_domain_flag"] = 0;
+        } else {
+          j["ai_alpha_value_length_minus_1"] = alpha_.value_length_minus_1;
+          j["ai_alpha_bitdepth_msb_align_flag"] = alpha_.bitdepth_msb_align_flag ? 1 : 0;
+          j["ai_alpha_clip_idc"] = alpha_.clip_idc;
+          j["ai_alpha_incr_flag"] = alpha_.incr_flag ? 1 : 0;
+          j["ai_alpha_transparent_value"] = alpha_.transparent_value;
+          j["ai_alpha_opaque_value"] = alpha_.signaled_opaque_value;
+          j["ai_native_color_domain_flag"] = alpha_.native_color_domain_flag ? 1 : 0;
+          if (alpha_.native_color_domain_flag) {
+            j["ai_color_range"] = alpha_.color_range;
+            j["ai_color_primaries"] = alpha_.color_primaries;
+            j["ai_transfer_characteristics"] = alpha_.transfer_characteristics;
+            j["ai_matrix_coefficients"] = alpha_.matrix_coefficients;
+          }
+        }
       }
     } else if (type == MetadataType::BANDING_HINTS) {
       j["coding_banding_present_flag"] = coding_banding_present_flag_;

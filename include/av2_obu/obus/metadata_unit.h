@@ -28,11 +28,12 @@ class MetadataUnit {
 public:
   MetadataUnit() = default;
 
-  // Parse simple metadata unit header
-  bool parse_simple_header(BitstreamReader& br);
+  // Parse simple metadata unit header. obu_xlayer_id / obu_mlayer_id come from the OBU header and
+  // are needed for layer addressing (muh_layer_idc).
+  bool parse_simple_header(BitstreamReader& br, uint32_t obu_xlayer_id, uint32_t obu_mlayer_id);
 
   // Parse metadata group unit header
-  bool parse_group_header(BitstreamReader& br, uint32_t obu_xlayer_id);
+  bool parse_group_header(BitstreamReader& br, uint32_t obu_xlayer_id, uint32_t obu_mlayer_id);
 
   // Parse metadata_unit payload.
   // short_payload_size is metadataPayloadSize of an OBU_METADATA_SHORT; 0 for
@@ -63,6 +64,36 @@ public:
   uint32_t get_luminance_max() const { return luminance_max_; }
   uint32_t get_luminance_min() const { return luminance_min_; }
 
+  // True when the unit is addressed to extended layer x / embedded layer m by muh_layer_idc,
+  // muh_xlayer_map and muh_mlayer_map. Persistence and the operating point are not considered;
+  // LAYER_UNSPECIFIED is never addressed (it is determined by external means).
+  bool applies_to_layer(uint32_t x, uint32_t m) const;
+
+  // Metadata alpha information (valid for ALPHA_INFORMATION units that are not cancelled)
+  struct AlphaInformation {
+    uint32_t use_idc = 0;  // ai_alpha_use_idc
+    // False when use_idc is reserved (> ALPHA_UNSPECIFIED): nothing else is parsed then
+    bool parsed_params = false;
+    bool simple_flag = false;
+    uint32_t value_length_minus_1 = 0;
+    bool bitdepth_msb_align_flag = false;
+    uint32_t clip_idc = 0;
+    bool incr_flag = false;
+    uint32_t transparent_value = 0;
+    uint32_t signaled_opaque_value = 0;  // only meaningful when !simple_flag
+    bool native_color_domain_flag = false;
+    uint32_t color_range = 0;
+    uint32_t color_primaries = 0;
+    uint32_t transfer_characteristics = 0;
+    uint32_t matrix_coefficients = 0;
+
+    // ai_alpha_opaque_value; in simple mode it is inferred from the bit depth of the alpha layer
+    uint32_t opaque_value(uint32_t alpha_bit_depth) const {
+      return simple_flag ? ((1u << alpha_bit_depth) - 1) : signaled_opaque_value;
+    }
+  };
+  const AlphaInformation& get_alpha_information() const { return alpha_; }
+
   // USER_DATA_UNREGISTERED payload
   const std::array<uint8_t, 16>& get_user_data_uuid() const { return uuid_iso_iec_11578_; }
   const std::vector<uint8_t>& get_user_data_payload_bytes() const {
@@ -75,6 +106,8 @@ private:
   uint32_t muh_header_size_ = 0;  // 1 for simple, actual size for group
   uint32_t muh_cancel_flag_ = 0;
   uint32_t muh_payload_size_ = 0;  // 0 for simple (not signaled)
+  uint32_t obu_xlayer_id_ = 0;  // from the enclosing OBU header
+  uint32_t obu_mlayer_id_ = 0;
   uint32_t muh_layer_idc_ = 0;
   uint32_t muh_persistence_idc_ = 0;
   uint32_t muh_priority_ = 0;  // 0 for simple
@@ -135,6 +168,9 @@ private:
   uint8_t mps_pic_struct_type_ = 0;
   uint8_t mps_source_scan_type_idc_ = 0;
   uint8_t mps_duplicate_flag_ = 0;
+
+  // ALPHA_INFORMATION
+  AlphaInformation alpha_;
 
   // USER_DATA_UNREGISTERED
   bool user_data_uuid_present_ = false;  // false when the payload was too short for the UUID

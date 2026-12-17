@@ -57,7 +57,7 @@ bool MetadataGroupOBU::parse_payload(std::ifstream& ifs) {
 
       LIB_DEBUG("  Parsing metadata unit {}", i);
 
-      if (!unit.parse_group_header(br, header_.get_xlayer_id())) {
+      if (!unit.parse_group_header(br, header_.get_xlayer_id(), header_.get_mlayer_id())) {
         LIB_WARN("Failed to parse metadata unit {} header", i);
         return true;
       }
