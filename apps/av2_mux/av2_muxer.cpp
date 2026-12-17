@@ -614,10 +614,6 @@ bool Av2Muxer::assemble_sample_bytes(const TemporalUnit& tu, std::vector<uint8_t
   return true;
 }
 
-// TODO: once the AV2 alpha information metadata OBU (METADATA_TYPE_ALPHA_INFORMATION) is defined
-// and parsed, derive premultiplication mode and opaque/transparent values from that metadata and
-// let --alpha-mode (and possible value options) only force or override them. Until then the CLI
-// option is the only source of the premultiplication mode.
 // A TU is a sync sample only if every extended layer of the active configuration (sub_xlayer_ids
 // of the latest MSDO, else xlayers of the latest global LCR) has a coded frame in the TU and each
 // layer present starts with a CLK (TemporalUnit::is_sync_sample). Without MSDO/global LCR the
@@ -656,6 +652,12 @@ void Av2Muxer::compute_sync_flags(const OBUParser& parser) {
   }
 }
 
+// TODO: once the AV2 alpha information metadata OBU (METADATA_TYPE_ALPHA_INFORMATION) is defined
+// and parsed, derive premultiplication mode and opaque/transparent values from that metadata and
+// let --alpha-mode (and possible value options) only force or override them. Until then the CLI
+// option is the only source of the premultiplication mode.
+// No alpx is needed for in-place alpha (MSDO + atlas streams): their alpha is straight as defined
+// in the AV2 spec. alpx is only for application-alpha streams.
 bool Av2Muxer::add_alpha_info(const OBUParser& parser, uint32_t desc_idx) {
   if (strategy_.alpha_mode < 0) return true;
 

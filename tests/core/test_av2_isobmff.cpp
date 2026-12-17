@@ -726,7 +726,7 @@ TEST(AV2ISOBMFFTest, PixiBoxAndCodecsStringDerivation) {
   std::string codecs = build_codecs_string("av02", first_sh->sequence_header(), pixi_with_alpha, *colr_opt);
   EXPECT_EQ(codecs, "av02.0.04M.10.4.22.09.16.09.0");
   // The sample entry 4CC is the prefix: the in-band flavour starts with "au02."
-  EXPECT_EQ(build_codecs_string("au02", first_sh->sequence_header(), pixi, *colr_opt),
+  EXPECT_EQ(build_codecs_string("au02", first_sh->sequence_header(), pixi_with_alpha, *colr_opt),
             "au02.0.04M.10.4.22.09.16.09.0");
 
   // Default suffix ".3.22.01.01.01.0" should be omitted
