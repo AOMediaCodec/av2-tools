@@ -494,6 +494,50 @@ bool PixiBox::parse_payload(const uint8_t* data, size_t size, PixiBox& out) {
   return offset <= size;
 }
 
+std::map<LayerKey, LcrLayerInfo> collect_lcr_layers(const OBUParser& parser) {
+  std::map<LayerKey, LcrLayerInfo> out;
+  auto add = [&](uint8_t xid, const LayerConfigurationRecordOBU::XLayerInfo& xi) {
+    for (const auto& el : xi.embedded_layers) {
+      out[{xid, static_cast<uint8_t>(el.mlayer_id)}] = {el.layer_type, el.auxiliary_type,
+                                                         el.view_type, el.view_id,
+                                                         el.atlas_segment_id};
+    }
+  };
+  for (const auto& obu : parser.obus()) {
+    if (obu->type() != OBUType::LAYER_CONFIGURATION_RECORD) continue;
+    const auto* lcr = dynamic_cast<const LayerConfigurationRecordOBU*>(obu.get());
+    if (!lcr) continue;
+    if (lcr->is_global()) {
+      for (const auto& gp : lcr->global_payloads()) add(static_cast<uint8_t>(gp.xlayer_id), gp.xlayer_info);
+    } else {
+      add(obu->header().get_xlayer_id(), lcr->local_xlayer_info());
+    }
+  }
+  return out;
+}
+
+DefaultPair select_default_pair(const std::map<LayerKey, LcrLayerInfo>& layers) {
+  DefaultPair dp;
+  const LcrLayerInfo* tex = nullptr;
+  for (const auto& [key, info] : layers) {  // ordered by (xlayer, mlayer)
+    if (info.layer_type != TEXTURE_LAYER) continue;
+    ++dp.texture_count;
+    if (!dp.texture) {
+      dp.texture = key;
+      tex = &info;
+    }
+  }
+  if (!tex) return dp;
+  for (const auto& [key, info] : layers) {
+    if (info.layer_type == AUX_LAYER && info.auxiliary_type == ALPHA_AUX &&
+        info.view_type == tex->view_type && info.view_id == tex->view_id &&
+        info.atlas_segment_id == tex->atlas_segment_id) {
+      dp.alpha.push_back(key);
+    }
+  }
+  return dp;
+}
+
 PixiBox PixiBox::from_parser(const OBUParser& parser) {
   PixiBox pixi;
   pixi.version = 0;
@@ -576,6 +620,13 @@ PixiBox PixiBox::from_parser(const OBUParser& parser) {
       sh_by_xlayer.empty() ? nullptr : sh_by_xlayer.begin()->second;
   if (active_layers.empty() && fallback_sh != nullptr) {
     active_layers.insert({0, 0});
+  }
+
+  // The direct child 'pixi' describes only the default layer: the first embedded layer of the
+  // first extended layer, i.e. the smallest (xlayer_id, mlayer_id). Other layers (alpha, further
+  // views) are not listed; an alpha layer is described by 'alpx'.
+  if (active_layers.size() > 1) {
+    active_layers.erase(std::next(active_layers.begin()), active_layers.end());
   }
 
   // Track used colour channel_idc values for monochrome multi-layer (e.g., CMYK: 2, 3, 4, 7).

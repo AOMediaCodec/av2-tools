@@ -74,6 +74,13 @@ int main(int argc, char** argv) {
     "'cp:tc:mc:fr' tuple where cp=ColourPrimaries, tc=TransferCharacteristics, "
     "mc=MatrixCoefficients, fr=VideoFullRangeFlag (0=video range, 1=full range).";
   app.add_option("--colr-override", opts.colr_override, colr_help);
+  app.add_option("--alpha-mode", opts.alpha_mode,
+                 "Write an AlphaInformationBox ('alpx', ISO/IEC 14496-12 9th ed.) after 'pixi'. "
+                 "Mode: straight | premult-nonlinear | premult-linear. opaque_value = "
+                 "(1<<BitDepth)-1 and transparent_value = 0 of the alpha layer of the default "
+                 "texture+alpha pair. Errors out (no file) if the stream has no such alpha layer "
+                 "or it is limited/unsignalled range. Default: no alpx.")
+    ->check(CLI::IsMember({"straight", "premult-nonlinear", "premult-linear"}));
   app.add_flag("--fragmented", opts.fragmented,
                "Emit fragmented MP4 (empty moov + moof/mdat fragments split at sync samples)");
   app.add_option("--fragment-duration", opts.fragment_duration_ms,

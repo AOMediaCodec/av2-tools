@@ -45,6 +45,7 @@ bool Av2Muxer::package(const OBUParser& parser, const std::string& output_path) 
     return false;
   }
 
+  compute_sync_flags(parser);
   if (!setup_video_track(parser)) return false;
 
   const auto& tus = parser.temporal_units();
@@ -52,7 +53,7 @@ bool Av2Muxer::package(const OBUParser& parser, const std::string& output_path) 
     MUX_ERROR("--start-tu {} out of range (have {} TUs)", strategy_.start_tu, tus.size());
     return false;
   }
-  if (strategy_.start_tu > 0 && !tus[strategy_.start_tu].is_sync_sample()) {
+  if (strategy_.start_tu > 0 && !is_sync(strategy_.start_tu)) {
     MUX_WARN("--start-tu {} is not a sync sample; output may not be cleanly decodable",
              strategy_.start_tu);
   }
@@ -100,7 +101,7 @@ bool Av2Muxer::package(const OBUParser& parser, const std::string& output_path) 
       return false;
     }
     ++num_samples;
-    if (tus[i].is_sync_sample()) ++sync_samples;
+    if (is_sync(i)) ++sync_samples;
   }
 
   if (!writer_.finalize(output_path)) return false;
@@ -207,17 +208,18 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
     ColrInfo colr = extracted_colr.value_or(ColrInfo{2, 2, 2, 0});
     if (!writer_.add_colr_nclx(colr, 1)) return false;
     if (!writer_.add_pixi(pixi, 1)) return false;
+    if (!add_alpha_info(parser, 1)) return false;
     if (has_pasp && !writer_.add_pasp(pasp_h, pasp_v, 1)) return false;
     // The single in-band entry describes the first CVS; later CVSs are checked against it.
     const auto& all_tus = parser.temporal_units();
     uint32_t first_sync = 0;
-    while (first_sync < all_tus.size() && !all_tus[first_sync].is_sync_sample()) ++first_sync;
+    while (first_sync < all_tus.size() && !is_sync(first_sync)) ++first_sync;
     if (!attach_hdr_static_metadata(parser, 1,
                                     first_sync < all_tus.size() ? &all_tus[first_sync] : nullptr)) {
       return false;
     }
     for (uint32_t i = first_sync + 1; i < all_tus.size(); ++i) {
-      if (all_tus[i].is_sync_sample()) warn_if_hdr_differs_from_entry(all_tus[i], i, 1);
+      if (is_sync(i)) warn_if_hdr_differs_from_entry(all_tus[i], i, 1);
     }
     last_colr_ = colr;
     return true;
@@ -348,7 +350,7 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
   }
 
   for (uint32_t i = 0; i < tus.size(); ++i) {
-    if (!tus[i].is_sync_sample()) {
+    if (!is_sync(i)) {
       tu_desc_idx_[i] = active_desc_idx;
       continue;
     }
@@ -428,6 +430,7 @@ bool Av2Muxer::setup_video_track(const OBUParser& parser) {
     }
 
     if (!writer_.add_pixi(pixi, new_desc_idx)) return false;
+    if (!add_alpha_info(parser, new_desc_idx)) return false;
     if (has_pasp && !writer_.add_pasp(pasp_h, pasp_v, new_desc_idx)) return false;
     if (!attach_hdr_static_metadata(parser, new_desc_idx, &tus[i])) return false;
 
@@ -545,7 +548,7 @@ bool Av2Muxer::write_tu(const TemporalUnit& tu, uint32_t tu_index, int32_t compo
   std::vector<uint8_t> bytes;
   if (!assemble_sample_bytes(tu, bytes)) return false;
   uint32_t desc_idx = tu_desc_idx_[tu_index];
-  return writer_.add_sample(bytes, strategy_.default_sample_duration, tu.is_sync_sample(),
+  return writer_.add_sample(bytes, strategy_.default_sample_duration, is_sync(tu_index),
                             composition_offset, desc_idx);
 }
 
@@ -562,7 +565,7 @@ std::vector<int32_t> Av2Muxer::compute_composition_offsets(
     int32_t off = 0;
     int64_t output_doh = -1;
 
-    if (tus[i].is_sync_sample() && i > start) {
+    if (is_sync(i) && i > start) {
       if (const SequenceHeaderOBU* cvs_sh = find_sh_in_tu(tus[i], base_xlayer_id_)) {
         doh_lifter_->set_order_hint_bits(cvs_sh->sequence_header().inter_config.OrderHintBits);
         sh = &cvs_sh->sequence_header();
@@ -609,6 +612,122 @@ bool Av2Muxer::assemble_sample_bytes(const TemporalUnit& tu, std::vector<uint8_t
     }
   }
   return true;
+}
+
+// A TU is a sync sample only if every extended layer of the active configuration (sub_xlayer_ids
+// of the latest MSDO, else xlayers of the latest global LCR) has a coded frame in the TU and each
+// layer present starts with a CLK (TemporalUnit::is_sync_sample). Without MSDO/global LCR the
+// layers present in the TU define the set.
+void Av2Muxer::compute_sync_flags(const OBUParser& parser) {
+  std::set<uint8_t> required;
+  const auto& tus = parser.temporal_units();
+  sync_flags_.assign(tus.size(), false);
+  for (size_t i = 0; i < tus.size(); ++i) {
+    std::set<uint8_t> present;
+    for (const BaseOBU* p : tus[i]) {
+      if (p->type() == OBUType::MSDO) {
+        if (const auto* msdo = dynamic_cast<const MSDOOBU*>(p)) {
+          required.clear();
+          for (const auto& s : msdo->streams()) required.insert(static_cast<uint8_t>(s.sub_xlayer_id));
+        }
+      } else if (p->type() == OBUType::LAYER_CONFIGURATION_RECORD) {
+        const auto* lcr = dynamic_cast<const LayerConfigurationRecordOBU*>(p);
+        if (lcr && lcr->is_global()) {
+          required.clear();
+          for (uint32_t x : lcr->xlayer_ids()) required.insert(static_cast<uint8_t>(x));
+        }
+      }
+      if (is_tile_group(p->type()) || is_tip_frame(p->type()) || is_sef(p->type()) ||
+          p->type() == OBUType::BRIDGE_FRAME) {
+        present.insert(p->header().get_xlayer_id());
+      }
+    }
+    bool all_present = true;
+    for (uint8_t x : required) all_present = all_present && present.count(x) > 0;
+    sync_flags_[i] = tus[i].is_sync_sample() && all_present;
+    if (tus[i].is_sync_sample() && !all_present) {
+      MUX_WARN("TU {} has a CLK but not every layer of the active configuration is present; "
+               "not a sync sample", i);
+    }
+  }
+}
+
+// TODO: once the AV2 alpha information metadata OBU (METADATA_TYPE_ALPHA_INFORMATION) is defined
+// and parsed, derive premultiplication mode and opaque/transparent values from that metadata and
+// let --alpha-mode (and possible value options) only force or override them. Until then the CLI
+// option is the only source of the premultiplication mode.
+// No alpx is needed for in-place alpha (MSDO + atlas streams): their alpha is straight as defined
+// in the AV2 spec. alpx is only for application-alpha streams.
+bool Av2Muxer::add_alpha_info(const OBUParser& parser, uint32_t desc_idx) {
+  if (strategy_.alpha_mode < 0) return true;
+
+  // The alpha layer of the default pair (same view and atlas segment as the default texture layer).
+  const DefaultPair dp = select_default_pair(collect_lcr_layers(parser));
+  if (dp.alpha.empty()) {
+    MUX_ERROR("--alpha-mode given but the default texture layer has no alpha layer "
+              "(LCR auxiliary_type == ALPHA_AUX with the same view and atlas segment)");
+    return false;
+  }
+  if (dp.alpha.size() > 1) {
+    MUX_WARN("{} alpha layers in the default pair; alpx describes x{}", dp.alpha.size(),
+             dp.alpha.front().first);
+  }
+  struct AlphaLayer {
+    uint8_t xlayer_id;
+    std::optional<uint32_t> full_range;
+  };
+  AlphaLayer alpha_layer{dp.alpha.front().first, std::nullopt};
+  auto find_color = [&](uint8_t xid, const LayerConfigurationRecordOBU::XLayerInfo& xi) {
+    if (xid == alpha_layer.xlayer_id && xi.color_info_present && !alpha_layer.full_range) {
+      alpha_layer.full_range = xi.color_info.full_range_flag;
+    }
+  };
+  for (const auto& obu : parser.obus()) {
+    if (obu->type() != OBUType::LAYER_CONFIGURATION_RECORD) continue;
+    const auto* lcr = dynamic_cast<const LayerConfigurationRecordOBU*>(obu.get());
+    if (!lcr) continue;
+    if (lcr->is_global()) {
+      for (const auto& gp : lcr->global_payloads())
+        find_color(static_cast<uint8_t>(gp.xlayer_id), gp.xlayer_info);
+    } else {
+      find_color(obu->header().get_xlayer_id(), lcr->local_xlayer_info());
+    }
+  }
+  const std::optional<AlphaLayer> alpha = alpha_layer;
+
+  // Layer-specific full_range: LCR colour info, else the layer's Content Interpretation OBU.
+  std::optional<uint32_t> full_range = alpha->full_range;
+  const AV2SequenceHeader* sh = nullptr;
+  for (const auto& obu : parser.obus()) {
+    if (obu->header().get_xlayer_id() != alpha->xlayer_id) continue;
+    if (obu->type() == OBUType::SEQUENCE_HEADER && !sh) {
+      if (const auto* p = dynamic_cast<const SequenceHeaderOBU*>(obu.get())) sh = &p->sequence_header();
+    } else if (obu->type() == OBUType::CONTENT_INTERPRETATION && !full_range) {
+      if (const auto* ci = dynamic_cast<const ContentInterpretationOBU*>(obu.get()))
+        full_range = ci->full_range_flag();
+    }
+  }
+  if (!sh) {
+    MUX_ERROR("alpha layer x{} has no Sequence Header; cannot derive its bit depth",
+              alpha->xlayer_id);
+    return false;
+  }
+  if (!full_range) {
+    MUX_ERROR("alpha layer x{}: full_range flag not signalled; refusing to guess", alpha->xlayer_id);
+    return false;
+  }
+  if (*full_range == 0) {
+    MUX_ERROR("alpha layer x{} is limited range; opaque/transparent values are not derived "
+              "automatically. Not writing alpx.", alpha->xlayer_id);
+    return false;
+  }
+  const uint32_t bit_depth = sh->BitDepth;
+  if (bit_depth == 0 || bit_depth > 16) {
+    MUX_ERROR("alpha layer x{}: unsupported BitDepth {}", alpha->xlayer_id, bit_depth);
+    return false;
+  }
+  const uint16_t opaque = static_cast<uint16_t>((1u << bit_depth) - 1);
+  return writer_.add_alpx(static_cast<uint8_t>(strategy_.alpha_mode), opaque, 0, desc_idx);
 }
 
 const SequenceHeaderOBU* Av2Muxer::find_first_sequence_header(const OBUParser& parser) {

@@ -68,6 +68,11 @@ private:
                                                    uint32_t start, uint32_t end);
 
   static const SequenceHeaderOBU* find_first_sequence_header(const OBUParser& parser);
+  // Writes 'alpx' when --alpha-mode is set. Returns false on error (e.g. no alpha layer,
+  // limited-range alpha).
+  void compute_sync_flags(const OBUParser& parser);
+  bool is_sync(size_t tu_index) const { return tu_index < sync_flags_.size() && sync_flags_[tu_index]; }
+  bool add_alpha_info(const OBUParser& parser, uint32_t desc_idx);
   static const SequenceHeaderOBU* find_sh_in_tu(const TemporalUnit& tu, uint32_t xlayer_id);
   static void check_cmaf_invariants(const std::vector<SampleEntryRecord>& entries);
 
@@ -91,6 +96,9 @@ private:
 
   // Maps TU index -> desc_idx, populated during setup_video_track().
   std::vector<uint32_t> tu_desc_idx_;
+
+  // Sync sample decision per TU (see compute_sync_flags).
+  std::vector<bool> sync_flags_;
 
   bool use_inband_ = false;
 
