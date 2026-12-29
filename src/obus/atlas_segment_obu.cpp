@@ -9,6 +9,10 @@
  * aomedia.org/license/patent-license/.
  */
 
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+
 #include <spdlog/spdlog.h>
 #include <av2_obu/core/logging.h>
 
@@ -18,6 +22,19 @@
 namespace av2_obu {
 
 namespace {
+
+// AV2 v1.0.0 constants, constraints in sections 6.9.3 and 6.9.6
+constexpr uint32_t kMaxAtlasCols = 64;
+constexpr uint32_t kMaxAtlasRows = 64;
+constexpr uint32_t kMaxNumAtlasSegments = 256;
+
+// Reads a uvlc() coded "count minus 1" that is required to be less than max_count
+static uint32_t read_count_minus_1(BitstreamReader& br, uint32_t max_count, const char* name) {
+  uint64_t value = br.read_uvlc();
+  if (value >= max_count)
+    throw std::runtime_error(std::string(name) + " is out of range");
+  return static_cast<uint32_t>(value);
+}
 
 static const char* mode_name(AtlasSegmentOBU::ModeIdc m) {
   switch (m) {
@@ -33,8 +50,10 @@ static const char* mode_name(AtlasSegmentOBU::ModeIdc m) {
 // ats_region_info() — returns NumRegionsInAtlas
 static uint32_t parse_region_info(BitstreamReader& br,
                                   AtlasSegmentOBU::EnhancedAtlasInfo& info) {
-  info.num_region_columns_minus_1 = br.read_uvlc();
-  info.num_region_rows_minus_1    = br.read_uvlc();
+  info.num_region_columns_minus_1 =
+    read_count_minus_1(br, kMaxAtlasCols, "ats_num_region_columns_minus_1");
+  info.num_region_rows_minus_1 =
+    read_count_minus_1(br, kMaxAtlasRows, "ats_num_region_rows_minus_1");
   info.uniform_spacing_flag      = br.read_bit();
 
   if (!info.uniform_spacing_flag) {
@@ -59,7 +78,8 @@ static uint32_t parse_region_to_segment_mapping(BitstreamReader& br,
                                                   uint32_t num_regions) {
   info.single_region_per_segment_flag = br.read_bit();
   if (!info.single_region_per_segment_flag) {
-    info.num_atlas_segments_minus_1 = br.read_uvlc();
+    info.num_atlas_segments_minus_1 =
+      read_count_minus_1(br, kMaxNumAtlasSegments, "ats_num_atlas_segments_minus_1");
     uint32_t n = info.num_atlas_segments_minus_1 + 1;
     info.segment_regions.resize(n);
     for (uint32_t i = 0; i < n; i++) {
@@ -70,6 +90,8 @@ static uint32_t parse_region_to_segment_mapping(BitstreamReader& br,
     }
     return n;
   } else {
+    if (num_regions > kMaxNumAtlasSegments)
+      throw std::runtime_error("NumRegionsInAtlas is out of range");
     info.num_atlas_segments_minus_1 = num_regions - 1;
     return num_regions;
   }
@@ -115,7 +137,8 @@ bool AtlasSegmentOBU::parse_payload(std::ifstream& ifs) {
         basic_stream_id_present_ = br.read_bit();
         basic_width_             = br.read_uvlc();
         basic_height_            = br.read_uvlc();
-        uint32_t n = br.read_uvlc() + 1;  // ats_num_atlas_segments_minus_1 + 1
+        uint32_t n =
+          read_count_minus_1(br, kMaxNumAtlasSegments, "ats_num_atlas_segments_minus_1") + 1;
         num_segments = n;
         segments_.resize(n);
         for (uint32_t i = 0; i < n; i++) {
@@ -139,7 +162,8 @@ bool AtlasSegmentOBU::parse_payload(std::ifstream& ifs) {
         bool with_alpha = (mode_idc_ == ModeIdc::MULTISTREAM_ALPHA_ATLAS);
         msi_width_  = br.read_uvlc();
         msi_height_ = br.read_uvlc();
-        uint32_t n  = br.read_uvlc() + 1;  // ats_msi_num_atlas_segments_minus_1 + 1
+        uint32_t n =
+          read_count_minus_1(br, kMaxNumAtlasSegments, "ats_msi_num_atlas_segments_minus_1") + 1;
         num_segments = n;
         if (with_alpha)
           msi_alpha_segments_present_ = br.read_bit();

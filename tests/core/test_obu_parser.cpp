@@ -18,8 +18,10 @@
 
 #include <av2_obu/core/av2_types.h>
 #include <av2_obu/core/bitstream_reader.h>
+#include <av2_obu/core/bitstream_writer.h>
 #include <av2_obu/core/frame_header_info.h>
 #include <av2_obu/core/obu_parser.h>
+#include <av2_obu/obus/atlas_segment_obu.h>
 #include <av2_obu/obus/metadata_group_obu.h>
 #include <av2_obu/obus/metadata_obu.h>
 #include <av2_obu/obus/sequence_header_obu.h>
@@ -389,6 +391,112 @@ TEST(BitstreamReaderTest, Leb128LimitsAndConformance) {
   // 8th byte with the continuation bit set
   EXPECT_THROW(read({0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80}), std::runtime_error);
   EXPECT_THROW(read({0x80, 0x80}), std::runtime_error);  // truncated
+}
+
+// Tiny OBUs whose atlas segment count is far above MAX_NUM_ATLAS_SEGMENTS (256)
+TEST_F(AV2OBUParserTest, AtlasHugeSegmentCountIsRejected) {
+  const std::vector<std::vector<uint8_t>> streams = {
+    // BASIC_ATLAS, ats_num_atlas_segments_minus_1 = 0xFFFFFFFE: would allocate about 96 GiB
+    {0x01, 0x08, 0x0B, 0x44, 0x09, 0x80, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x20},
+    // BASIC_ATLAS, ats_num_atlas_segments_minus_1 = 0xFFFFFFFF: count would wrap to 0
+    {0x01, 0x08, 0x07, 0x44, 0x09, 0x80, 0x00, 0x00, 0x00, 0x10},
+  };
+  const char* fname = "test_atlas_huge_count.obu";
+  for (const auto& data : streams) {
+    createTestFile(fname, data);
+    ASSERT_TRUE(parser->parse_file(fname));
+    ASSERT_EQ(parser->obus().size(), 1u) << "only the temporal delimiter is valid";
+    EXPECT_EQ(parser->obus()[0]->type(), OBUType::TEMPORAL_DELIMITER);
+  }
+  std::remove(fname);
+}
+
+// Complete atlas OBUs with counts at the limit parse; one past the limit is rejected
+TEST_F(AV2OBUParserTest, AtlasCountLimits) {
+  using Mode = AtlasSegmentOBU::ModeIdc;
+  const char* fname = "test_atlas_limits.obu";
+
+  auto write_uvlc = [](BitstreamWriter& bw, uint32_t value) {
+    uint32_t bits = 0;
+    while ((value + 1) >> (bits + 1)) {
+      bits++;
+    }
+    bw.write_bits(1, bits + 1);
+    if (bits > 0) {
+      bw.write_bits(value + 1 - (1u << bits), bits);
+    }
+  };
+  auto parses = [&](BitstreamWriter& bw) {
+    bw.write_bits(0b001, 3);  // no signaled segment ids, no extension, trailing one bit
+    const size_t obu_size = bw.byte_count() + 1;
+    std::vector<uint8_t> data = {static_cast<uint8_t>(obu_size | 0x80),
+                                 static_cast<uint8_t>(obu_size >> 7), 0x44};
+    data.insert(data.end(), bw.bytes().begin(), bw.bytes().end());
+    createTestFile(fname, data);
+    EXPECT_TRUE(parser->parse_file(fname));
+    return parser->obus().size() == 1u;
+  };
+  auto parses_segments = [&](Mode mode, uint32_t num_segments) {
+    BitstreamWriter bw;
+    bw.write_bits(0, 3);  // atlas_segment_id
+    write_uvlc(bw, static_cast<uint32_t>(mode));
+    if (mode == Mode::BASIC_ATLAS) {
+      bw.write_bit(0);  // ats_stream_id_present
+    }
+    write_uvlc(bw, 15);  // width
+    write_uvlc(bw, 15);  // height
+    write_uvlc(bw, num_segments - 1);
+    if (mode == Mode::MULTISTREAM_ALPHA_ATLAS) {
+      bw.write_bit(0);  // ats_msi_alpha_segments_present_flag
+    }
+    if (mode != Mode::BASIC_ATLAS) {
+      bw.write_bit(0);  // ats_msi_background_info_present_flag
+    }
+    for (uint32_t i = 0; i < num_segments; i++) {
+      if (mode != Mode::BASIC_ATLAS) {
+        bw.write_bits(0, 5);  // ats_msi_input_stream_id
+      }
+      bw.write_bits(0b1111, 4);  // position and size, all uvlc() 0
+    }
+    if (!parses(bw)) {
+      return false;
+    }
+    const auto* atlas = dynamic_cast<const AtlasSegmentOBU*>(parser->obus()[0].get());
+    return atlas != nullptr && atlas->segments().size() == num_segments;
+  };
+  // num_segments == 0 selects ats_single_region_per_atlas_segment_flag = 1
+  auto parses_regions = [&](uint32_t cols, uint32_t rows, uint32_t num_segments) {
+    BitstreamWriter bw;
+    bw.write_bits(0, 3);  // atlas_segment_id
+    write_uvlc(bw, static_cast<uint32_t>(Mode::ENHANCED_ATLAS));
+    write_uvlc(bw, cols - 1);
+    write_uvlc(bw, rows - 1);
+    bw.write_bits(0b111, 3);  // uniform spacing, region width and height uvlc() 0
+    bw.write_bit(num_segments == 0);
+    if (num_segments > 0) {
+      write_uvlc(bw, num_segments - 1);
+      for (uint32_t i = 0; i < num_segments; i++) {
+        bw.write_bits(0b1111, 4);  // region position and offsets, all uvlc() 0
+      }
+    }
+    return parses(bw);
+  };
+
+  for (Mode mode : {Mode::BASIC_ATLAS, Mode::MULTISTREAM_ATLAS, Mode::MULTISTREAM_ALPHA_ATLAS}) {
+    SCOPED_TRACE(static_cast<uint32_t>(mode));
+    EXPECT_TRUE(parses_segments(mode, 1));
+    EXPECT_TRUE(parses_segments(mode, 256));
+    EXPECT_FALSE(parses_segments(mode, 257));
+  }
+
+  EXPECT_TRUE(parses_regions(64, 64, 1));
+  EXPECT_FALSE(parses_regions(65, 1, 1));
+  EXPECT_FALSE(parses_regions(1, 65, 1));
+  EXPECT_TRUE(parses_regions(64, 64, 256));
+  EXPECT_FALSE(parses_regions(64, 64, 257));
+  EXPECT_TRUE(parses_regions(64, 4, 0));
+  EXPECT_FALSE(parses_regions(64, 5, 0));
+  std::remove(fname);
 }
 
 int main(int argc, char** argv) {
